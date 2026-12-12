@@ -1436,6 +1436,9 @@ def main():
         ads = sum(1 for r in rows if "yes" in (r.get("fb_pixel"), r.get("google_ads_tag")))
         print(f"  Meta Pixel or Google Ads tag on {ads}/{len(rows)} websites; "
               f"rows sorted by intent_score (highest first)")
+    else:
+        rows.sort(key=lambda r: _num(r.get("review_rating")) if str(r.get("review_rating") or "").strip() else -1.0,
+                  reverse=True)
     results = [{k: r.get(k, "") for k in fields} for r in rows]
 
     # Default output is a CSV file (opens in Excel / Google Sheets). Use --json (or a .json --out path) for JSON.

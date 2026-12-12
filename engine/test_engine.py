@@ -508,9 +508,8 @@ class Api(Server):
         self.assertIn(f'<script nonce="{nonce}">', body.decode())
         self.assertIn("github.com/Mahanaicoach/google-maps-scraper-kit", body.decode())
         self.assertIn("frame-ancestors 'none'", csp)
-        # sponsors.json from raw.githubusercontent.com and the latest release from api.github.com, nothing else
+        # the latest release from api.github.com, nothing else
         self.assertIn("connect-src 'self' https://raw.githubusercontent.com https://api.github.com;", csp)
-        self.assertIn("assets/sponsors/sponsors.json", body.decode())
         self.assertIn("/releases/latest", body.decode())
         self.assertNotRegex(body.decode(), r"\{[a-z_]+\}")  # every placeholder filled
         code, body, _ = self.call("GET", "/api/openapi.json")
@@ -1269,6 +1268,60 @@ class ApiP3(Server):
         got = list(csv.DictReader(io.StringIO(self.call("GET", f"/api/v1/jobs/{sid}/download?format=leads")[1].decode())))
         self.assertEqual((list(got[0]), got[0]["emails"], got[0]["instagram"]),
                          (jobs.LEAD + jobs.SOCIALS, "hi@cafe.com", "https://instagram.com/cafe"))
+        # CSV downloads are sorted by review_rating descending, with unrated rows last.
+        rid = json.loads(self.call("POST", "/api/v1/jobs", GOOD)[1])["id"]
+        self.store.append(rid, [
+            jobs.to_row(place(10, title="Mid", review_rating=4.2), "k"),
+            jobs.to_row(place(11, title="None", review_rating=""), "k"),
+            jobs.to_row(place(12, title="Top", review_rating=4.9, phone="0540 69 37 34", website="https://top.dz"), "k"),
+            jobs.to_row(place(13, title="Low", review_rating=3.1), "k"),
+        ], jobs.fields({}))
+        leads_sorted = list(csv.DictReader(io.StringIO(self.call("GET", f"/api/v1/jobs/{rid}/download?format=leads")[1].decode())))
+        full_sorted = list(csv.DictReader(io.StringIO(self.call("GET", f"/api/v1/jobs/{rid}/download")[1].decode())))
+        self.assertEqual([r["title"] for r in leads_sorted], ["Top", "Mid", "Low", "None"])
+        self.assertEqual([r["title"] for r in full_sorted], ["Top", "Mid", "Low", "None"])
+        code, xbody, xr = self.call("GET", f"/api/v1/jobs/{rid}/download?format=xlsx")
+        self.assertEqual((code, xr.getheader("Content-Type")),
+                         (200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+        self.assertTrue(xr.getheader("Content-Disposition").endswith('-leads.xlsx"'))
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(xbody)) as zf:
+            sheet = zf.read("xl/worksheets/sheet1.xml").decode()
+            sheet2 = zf.read("xl/worksheets/sheet2.xml").decode()
+            rels = zf.read("xl/worksheets/_rels/sheet1.xml.rels").decode()
+            self.assertIn("customWidth=\"1\"", sheet)
+            self.assertIn("ht=\"26\"", sheet)
+            self.assertIn("https://wa.me/213540693734", sheet)
+            self.assertIn("https://wa.me/213540693734", rels)
+            self.assertIn("https://top.dz", rels)
+            self.assertIn("إجمالي الأنشطة المستخرجة", sheet2)
+            self.assertLess(sheet.index("Top"), sheet.index("Mid"))
+            self.assertLess(sheet.index("Mid"), sheet.index("Low"))
+            self.assertLess(sheet.index("Low"), sheet.index("None"))
+        # Tech detection + intent_score sorting in leads CSV and XLSX.
+        tid = json.loads(self.call("POST", "/api/v1/jobs", dict(GOOD, tech=True))[1])["id"]
+        trows = [
+            dict(jobs.to_row(place(20, title="NoAds", review_rating=4.9, review_count=5, website="https://noads.dz"), "k")),
+            dict(jobs.to_row(place(21, title="BigAds", review_rating=4.3, review_count=80, website="https://bigads.dz", emails="hi@bigads.dz"), "k")),
+        ]
+        pages = {
+            "https://noads.dz": '<html><head><title>NoAds</title></head><body>Cafe</body></html>',
+            "https://bigads.dz": '<html><head><meta name="viewport" content="width=device-width"></head><body>Cafe <script src="https://connect.facebook.net/en_US/fbevents.js"></script><script src="https://www.googletagmanager.com/gtag/js?id=AW-1234567"></script><link href="/wp-content/themes/x/style.css"></body></html>',
+        }
+        jobs.add_site_data(trows, 10, email=False, socials=False, get=pages.get, tech=True)
+        self.store.append(tid, trows, jobs.fields({"tech": True}))
+        tleads = list(csv.DictReader(io.StringIO(self.call("GET", f"/api/v1/jobs/{tid}/download?format=leads")[1].decode())))
+        self.assertEqual([r["title"] for r in tleads], ["BigAds", "NoAds"])
+        self.assertEqual((tleads[0]["fb_pixel"], tleads[0]["google_ads_tag"], tleads[0]["cms"], tleads[0]["mobile_friendly"]),
+                         ("yes", "yes", "wordpress", "yes"))
+        self.assertGreaterEqual(int(tleads[0]["intent_score"]), 80)
+        code, txbody, _ = self.call("GET", f"/api/v1/jobs/{tid}/download?format=xlsx")
+        self.assertEqual(code, 200)
+        with zipfile.ZipFile(io.BytesIO(txbody)) as zf:
+            ts1 = zf.read("xl/worksheets/sheet1.xml").decode()
+            ts2 = zf.read("xl/worksheets/sheet2.xml").decode()
+            self.assertLess(ts1.index("BigAds"), ts1.index("NoAds"))
+            self.assertIn("مواقع تشغّل إعلانات", ts2)
         for s, want in (("@SUM(1)", "'@SUM(1)"), ("-2+3", "'-2+3"), ("\tx", "'\tx"), ("+44 20 7946 0958", "+44 20 7946 0958"),
                         ("Joe's", "Joe's"), ("-", "-"), (None, ""), ("'-x", "''-x"), ("'plain", "'plain"),
                         ("+1 512-555-0100 ext. 12", "+1 512-555-0100 ext. 12"), ("+1 512-555-0100 x12", "+1 512-555-0100 x12")):
@@ -1288,9 +1341,9 @@ class ApiP3(Server):
         self.assertIn('id="country"', ui)
         self.assertIn('<input id="what" role="combobox"', ui)
         self.assertIn('<input id="where" role="combobox"', ui)
+        self.assertIn('id="sector"', ui)
         self.assertIn("const TYPES = " + json.dumps(serve.TYPES) + ";", ui)  # the kit's own types work offline
-        self.assertIn(serve.CATEGORIES, ui)  # Google's category names: loaded by the browser from GitHub, pinned
-        self.assertRegex(serve.CATEGORIES, r"/[0-9a-f]{40}/")
+        self.assertIn("const SECTORS = " + json.dumps(serve.SECTORS) + ";", ui)
         front = ui.split("<details>")[0]  # what a beginner sees before opening a section
         self.assertIn('<input type="checkbox" id="email" checked>', front)
         self.assertIn('<input type="checkbox" id="socials" checked>', front)  # socials on by default
@@ -1300,29 +1353,23 @@ class ApiP3(Server):
         self.assertEqual(ui.count("<details>"), 3)  # location and language, advanced options, proxies
         self.assertNotIn("lobstr.io</a>", ui)
         self.assertIn("socials: $('socials').checked", ui)
+        self.assertIn("tech: $('tech').checked", ui)
+        self.assertIn('id="tech"', front)
         self.assertIn("if (proxies.length) body.proxies = proxies", ui)
         # preset only: Enter in a box never submits; text not in a list is refused; each type is searched in
         # each city, one job per city centred on it; downloads are named after the search; local times; a favicon
         for rule in ("} else if (ev.key === 'Enter') {  // never submits the form", "if (active >= 0) pick(active);",
-                     "is not in the list", "is not picked yet", "whats.map(w => w + ' in ' + c.label)",
+                     "غير موجود في القائمة", "لم يتم اختيار", "whats.map(w => w + ' in ' + c.label)",
                      "lat: c.lat, lon: c.lon", "for (const c of wheres)", "'/api/v1/cities?q=' + encodeURIComponent(q)",
                      "stale = true", "!stale) say("):  # Enter picks nothing while a lookup for newer text is pending
             self.assertIn(rule, ui)
         for gone in ('id="keywords"', 'id="coords"', 'id="kwpick"', "<datalist", "Start anyway"):
             self.assertNotIn(gone, ui)
-        self.assertIn("a.download = fileName(j) + (fmt === 'leads' ? '-leads.csv' : '.' + fmt)", ui)
-        self.assertIn("button(row, 'Leads CSV', () => download(j, 'leads'))", ui)
+        self.assertIn("a.download = fileName(j) + (fmt === 'leads' ? '-leads.csv' : fmt === 'xlsx' ? '-leads.xlsx' : '.' + fmt)", ui)
+        self.assertIn("button(row, 'Excel (.xlsx)', () => download(j, 'xlsx'), 'btn-dl')", ui)
         self.assertIn("toLocaleString", ui)
         self.assertIn('<link rel="icon" href="data:image/svg+xml,', ui)
-        # as gosom: a star button, and a sponsor box that can be closed; paid sponsors in it only when
-        # sponsors.json lists one Mahan marked "ui": true, https links only, four at most
-        self.assertIn('Star on GitHub</a>', ui)
-        self.assertIn('Sponsor on GitHub</a>', ui)
-        self.assertIn('id="sp-close"', ui)
-        self.assertIn('<div class="sp-grid" id="sp-grid" hidden>', ui)
-        for rule in ("s.ui === true", "s.url.startsWith('https://')", ".slice(0, 4)", "noopener noreferrer sponsored"):
-            self.assertIn(rule, ui)
-        self.assertNotIn(".innerHTML", ui)  # sponsor text is set as text, never parsed as HTML
+        self.assertNotIn(".innerHTML", ui)
         # update notice: hidden by default, filled from GitHub's latest release once a day, shown only when newer
         self.assertIn('<div class="update" id="update" role="status" hidden>', ui)
         for rule in ("gmskit-update", "api.github.com/repos/Mahanaicoach/google-maps-scraper-kit/releases/latest",
@@ -1382,6 +1429,10 @@ class Presets(Server):
         self.assertEqual(self.cities("shanghai")[0]["label"], "Shanghai, CN")  # region == name: said once
         self.assertEqual(self.cities("no such place xq"), [])
         self.assertLessEqual(len(self.cities("s")), 20)
+        dz = self.cities("الجزائر")
+        self.assertTrue(dz and dz[0]["label"] == "Algiers, DZ" and "الجزائر" in dz[0]["display"])
+        ae = self.cities("ابوظبي")
+        self.assertTrue(ae and ae[0]["label"] == "Abu Dhabi, AE")
 
     def test_data(self):
         self.assertEqual(len({t.lower() for t in serve.TYPES}), len(serve.TYPES))  # no duplicate business types

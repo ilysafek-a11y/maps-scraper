@@ -12,8 +12,9 @@ stops with a clear Error. A watchdog stops Chrome when a job overruns its max_ti
 stick on "working". Standard library only.
 """
 import concurrent.futures, csv, html, http.client, io, ipaddress, json, math, os, re, socket
-import shutil, sqlite3, tempfile, threading, time, urllib.parse, urllib.request, uuid
+import shutil, sqlite3, tempfile, threading, time, urllib.parse, urllib.request, uuid, zipfile
 from datetime import datetime, timezone
+from xml.sax.saxutils import escape as _xml_escape
 
 import browser, details, maps
 from cdp import CDPError, Page
@@ -31,6 +32,23 @@ COLUMNS = ["input_id", "link", "title", "category", "address", "open_hours", "po
 EXTRA = ["categories"]
 SOCIALS = ["instagram", "facebook", "linkedin", "tiktok", "youtube", "x"]  # the names scripts/scrape.py --socials uses
 LEAD = ["title", "phone", "emails", "website", "category", "address", "review_rating", "review_count"]  # scrape.py's too
+TECH_RE = {
+    "fb_pixel": re.compile(r"connect\.facebook\.net/[^\"']{0,300}fbevents\.js|fbq\(", re.I),
+    "google_ads_tag": re.compile(r"googleadservices\.com|AW-\d{6,}|googleads\.g\.doubleclick\.net", re.I),
+    "analytics": re.compile(r"googletagmanager\.com/gtag|gtag\(|UA-\d{4,}|G-[A-Z0-9]{6,}", re.I),
+    "bing_ads": re.compile(r"bat\.bing\.com|window\.uetq", re.I),
+    "linkedin_insight": re.compile(r"snap\.licdn\.com|_linkedin_partner_id", re.I),
+    "tiktok_pixel": re.compile(r"analytics\.tiktok\.com|ttq\.load\(", re.I),
+}
+CMS_RE = [
+    ("wordpress", re.compile(r"/wp-content/|/wp-includes/", re.I)),
+    ("shopify", re.compile(r"cdn\.shopify\.com|shopify\.theme", re.I)),
+    ("wix", re.compile(r"static\.wixstatic\.com|_wixcss|wix\.com", re.I)),
+    ("squarespace", re.compile(r"static1\.squarespace|squarespace\.com", re.I)),
+    ("webflow", re.compile(r"webflow\.com", re.I)),
+]
+VIEWPORT_RE = re.compile(r"<meta[^>]{1,500}name=[\"']viewport[\"']", re.I)
+TECH_FIELDS = list(TECH_RE) + ["cms", "mobile_friendly"]
 RENAME = {"open_state": "status", "description": "descriptions"}  # details.FIELDS name -> CSV column
 
 # Seconds past max_time before the watchdog kills Chrome. maps.collect's page load and first waits
@@ -135,6 +153,7 @@ def validate(body):
             "max_time": _int(body, "max_time", 600, 1, 86400, "max time"),
             "fast_mode": _bool(body, "fast_mode"), "email": _bool(body, "email"),
             "verify_emails": _bool(body, "verify_emails"), "socials": _bool(body, "socials"),
+            "tech": _bool(body, "tech"),
             "browser_sites": _bool(body, "browser_sites"),
             "reviews_max": _int(body, "reviews_max", 0, 0, REVIEWS_MAX, "reviews_max"),
             "proxies": _proxies(body.get("proxies"))}
@@ -206,7 +225,10 @@ def locale(d):
 # ── Rows ──
 def fields(d):
     """A job's CSV columns: the old engine's 36, ours, then those its website pass fills."""
-    return COLUMNS + EXTRA + (SOCIALS if d.get("socials") else []) + (["email_host"] if d.get("verify_emails") else []) + (["website_fetch_status"] if d.get("browser_sites") else [])
+    return (COLUMNS + EXTRA + (SOCIALS if d.get("socials") else [])
+            + (["email_host"] if d.get("verify_emails") else [])
+            + (TECH_FIELDS + ["intent_score"] if d.get("tech") else [])
+            + (["website_fetch_status"] if d.get("browser_sites") else []))
 
 
 def to_row(place, keyword):
@@ -243,25 +265,323 @@ def csv_safe(v):
     return "'" + s if FORMULA.match(s) else s
 
 
+def _rating_key(v):
+    """Numeric rating for descending sort; unrated/invalid rows sort last."""
+    try:
+        return float(str(v or "").replace(",", ".").strip())
+    except ValueError:
+        return -1.0
+
+
 def guard_csv(data):
-    """A stored CSV with csv_safe on every cell: what /download serves. The file on disk stays as
-    scraped, because the engine reads it back (resume, JSON download)."""
+    """A stored CSV with csv_safe on every cell: what /download serves. Sorted highest rating first.
+    The file on disk stays as scraped, because the engine reads it back (resume, JSON download)."""
+    raw = list(csv.reader(io.StringIO(data.decode("utf-8", "replace"), newline="")))
+    if raw:
+        header, body = raw[0], raw[1:]
+        if "review_rating" in header:
+            idx = header.index("review_rating")
+            body.sort(key=lambda row: _rating_key(row[idx] if idx < len(row) else ""), reverse=True)
+        raw = [header] + body
     buf = io.StringIO()
     w = csv.writer(buf)
-    for row in csv.reader(io.StringIO(data.decode("utf-8", "replace"), newline="")):
+    for row in raw:
         w.writerow([csv_safe(v) for v in row])
     return buf.getvalue().encode("utf-8")
+
+
+_XML_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _lead_rows(data):
+    """Parse stored job CSV into (cols, sorted_rows) with junk emails stripped and best leads first."""
+    rows = list(csv.DictReader(io.StringIO(data.decode("utf-8", "replace"), newline="")))
+    cols = LEAD + [c for c in SOCIALS + ["email_host"] + TECH_FIELDS + ["intent_score"] if rows and c in rows[0]]
+    for r in rows:
+        r["emails"] = ", ".join(e for e in (r.get("emails") or "").split(", ") if real_email(e))
+    if rows and "intent_score" in rows[0]:
+        rows.sort(key=lambda r: (_int_val(r.get("intent_score")), _rating_key(r.get("review_rating"))), reverse=True)
+    else:
+        rows.sort(key=lambda r: _rating_key(r.get("review_rating")), reverse=True)
+    return cols, rows
+
+
+def _int_val(v):
+    try:
+        return int(float(str(v or "").replace(",", "").strip()))
+    except ValueError:
+        return 0
 
 
 def leads_csv(data):
     """A stored CSV as the lead list scripts/scrape.py writes: the 8 lead fields, then the social and
     email_host columns the job filled, junk emails dropped (also from jobs scraped before a rule was
-    added), formulas quoted. A job's rows are already one per place."""
-    rows = list(csv.DictReader(io.StringIO(data.decode("utf-8", "replace"), newline="")))
-    cols = LEAD + [c for c in SOCIALS + ["email_host"] if rows and c in rows[0]]
-    for r in rows:
-        r["emails"] = ", ".join(e for e in (r.get("emails") or "").split(", ") if real_email(e))
+    added), sorted highest rating first, formulas quoted."""
+    cols, rows = _lead_rows(data)
     return to_csv([{c: csv_safe(r.get(c)) for c in cols} for r in rows], cols)
+
+
+def _xlsx_col(idx):
+    """1-based column index to Excel column letters (1 -> A, 27 -> AA)."""
+    out = []
+    while idx > 0:
+        idx, rem = divmod(idx - 1, 26)
+        out.append(chr(65 + rem))
+    return "".join(reversed(out))
+
+
+def _xml_text(v):
+    return _xml_escape(_XML_BAD.sub("", "" if v is None else str(v)))
+
+
+def _whatsapp_url(phone):
+    """Build a https://wa.me/ link for international or Algerian 05/06/07 mobile numbers."""
+    s = re.sub(r"[^\d+]", "", str(phone or "").strip())
+    if not s:
+        return ""
+    if s.startswith("+"):
+        digits = s[1:]
+    elif s.startswith("00"):
+        digits = s[2:]
+    elif len(s) == 10 and s[:2] in ("05", "06", "07") and s.isdigit():
+        digits = "213" + s[1:]
+    else:
+        return ""
+    return f"https://wa.me/{digits}" if 8 <= len(digits) <= 15 and digits.isdigit() else ""
+
+
+def leads_xlsx(data):
+    """Generate a styled, generously spaced .xlsx workbook sorted highest rating first,
+    with clickable hyperlinks, a WhatsApp link column, and a second Arabic summary sheet."""
+    base_cols, raw_rows = _lead_rows(data)
+    cols = list(base_cols)
+    if "phone" in cols:
+        cols.insert(cols.index("phone") + 1, "whatsapp")
+    else:
+        cols.append("whatsapp")
+    rows = []
+    for r in raw_rows:
+        item = dict(r)
+        item["whatsapp"] = _whatsapp_url(r.get("phone"))
+        rows.append(item)
+
+    widths = []
+    for c in cols:
+        best = max([len(c)] + [len(str(r.get(c) or "")) for r in rows])
+        widths.append(min(max(best + 8, 16), 52))
+
+    col_xml = "".join(
+        f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>'
+        for i, w in enumerate(widths, 1)
+    )
+    sheet_rows = [
+        '<row r="1" ht="32" customHeight="1">' + "".join(
+            f'<c r="{_xlsx_col(ci)}1" s="1" t="inlineStr"><is><t>{_xml_text(c)}</t></is></c>'
+            for ci, c in enumerate(cols, 1)
+        ) + "</row>"
+    ]
+    num_cols = {"review_rating", "review_count", "intent_score"}
+    link_cols = {"website", "whatsapp"} | set(SOCIALS)
+    hyperlinks = []
+    for ri, r in enumerate(rows, 2):
+        cells = []
+        for ci, c in enumerate(cols, 1):
+            ref = f"{_xlsx_col(ci)}{ri}"
+            raw = "" if r.get(c) is None else str(r.get(c)).strip()
+            if c in num_cols and raw:
+                try:
+                    num = float(raw.replace(",", ""))
+                    val = str(int(num)) if c in ("review_count", "intent_score") and num.is_integer() else str(num)
+                    style = "5" if ((c == "review_rating" and num >= 4.5) or (c == "intent_score" and num >= 50)) else "3"
+                    cells.append(f'<c r="{ref}" s="{style}"><v>{val}</v></c>')
+                    continue
+                except ValueError:
+                    pass
+            if c in link_cols and (raw.startswith("https://") or raw.startswith("http://")):
+                rid = f"rId{len(hyperlinks) + 1}"
+                hyperlinks.append((ref, rid, raw))
+                cells.append(f'<c r="{ref}" s="4" t="inlineStr"><is><t>{_xml_text(raw)}</t></is></c>')
+                continue
+            cells.append(f'<c r="{ref}" s="2" t="inlineStr"><is><t>{_xml_text(r.get(c))}</t></is></c>')
+        sheet_rows.append(f'<row r="{ri}" ht="26" customHeight="1">' + "".join(cells) + "</row>")
+
+    last_col = _xlsx_col(len(cols))
+    last_row = max(len(rows) + 1, 1)
+    hl_xml = ""
+    if hyperlinks:
+        hl_xml = "<hyperlinks>" + "".join(
+            f'<hyperlink ref="{ref}" r:id="{rid}"/>' for ref, rid, _ in hyperlinks
+        ) + "</hyperlinks>"
+
+    sheet1_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheetViews><sheetView workbookViewId="0">'
+        '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+        '</sheetView></sheetViews>'
+        '<sheetFormatPr defaultRowHeight="26" customHeight="1"/>'
+        f'<cols>{col_xml}</cols>'
+        f'<sheetData>{"".join(sheet_rows)}</sheetData>'
+        f'<autoFilter ref="A1:{last_col}{last_row}"/>'
+        f'{hl_xml}'
+        '</worksheet>'
+    )
+
+    total = len(rows)
+    with_phone = sum(1 for r in rows if (r.get("phone") or "").strip())
+    with_wa = sum(1 for r in rows if (r.get("whatsapp") or "").strip())
+    with_email = sum(1 for r in rows if (r.get("emails") or "").strip())
+    with_site = sum(1 for r in rows if (r.get("website") or "").strip())
+    no_site = total - with_site
+    with_social = sum(1 for r in rows if any((r.get(s) or "").strip() for s in SOCIALS))
+    ratings = [_rating_key(r.get("review_rating")) for r in rows if _rating_key(r.get("review_rating")) >= 0]
+    avg_rating = f"{sum(ratings) / len(ratings):.2f}" if ratings else "-"
+    high_rated = sum(1 for x in ratings if x >= 4.5)
+    pct = lambda n: f"{round(n * 100 / total)}%" if total else "0%"
+
+    summary_rows = [
+        ("إجمالي الأنشطة المستخرجة", total, "100%" if total else "0%"),
+        ("الأنشطة التي لديها رقم هاتف", with_phone, pct(with_phone)),
+        ("الأنشطة التي لديها رابط واتساب", with_wa, pct(with_wa)),
+        ("الأنشطة التي لديها بريد إلكتروني", with_email, pct(with_email)),
+        ("الأنشطة التي لديها موقع إلكتروني", with_site, pct(with_site)),
+        ("الأنشطة بدون موقع إلكتروني", no_site, pct(no_site)),
+        ("الأنشطة التي لديها حسابات تواصل", with_social, pct(with_social)),
+        ("تقييم 4.5 فأعلى", high_rated, pct(high_rated)),
+        ("متوسط التقييم العام", avg_rating, "-"),
+    ]
+    if rows and "fb_pixel" in rows[0]:
+        with_ads = sum(1 for r in rows if "yes" in (r.get("fb_pixel"), r.get("google_ads_tag"), r.get("tiktok_pixel")))
+        with_mob = sum(1 for r in rows if r.get("mobile_friendly") == "yes")
+        summary_rows.append(("مواقع تشغّل إعلانات (Meta / Google / TikTok)", with_ads, pct(with_ads)))
+        summary_rows.append(("مواقع متوافقة مع الجوال", with_mob, pct(with_mob)))
+    s2_rows = [
+        '<row r="1" ht="32" customHeight="1">'
+        '<c r="A1" s="1" t="inlineStr"><is><t>المؤشر</t></is></c>'
+        '<c r="B1" s="1" t="inlineStr"><is><t>العدد / القيمة</t></is></c>'
+        '<c r="C1" s="1" t="inlineStr"><is><t>النسبة</t></is></c>'
+        '</row>'
+    ]
+    for idx, (label, val, ratio) in enumerate(summary_rows, 2):
+        val_cell = (
+            f'<c r="B{idx}" s="3"><v>{val}</v></c>'
+            if isinstance(val, int) or (isinstance(val, str) and val.replace(".", "", 1).isdigit())
+            else f'<c r="B{idx}" s="3" t="inlineStr"><is><t>{_xml_text(val)}</t></is></c>'
+        )
+        s2_rows.append(
+            f'<row r="{idx}" ht="26" customHeight="1">'
+            f'<c r="A{idx}" s="2" t="inlineStr"><is><t>{_xml_text(label)}</t></is></c>'
+            f'{val_cell}'
+            f'<c r="C{idx}" s="3" t="inlineStr"><is><t>{_xml_text(ratio)}</t></is></c>'
+            '</row>'
+        )
+    sheet2_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<sheetViews><sheetView rightToLeft="1" workbookViewId="0"/></sheetViews>'
+        '<sheetFormatPr defaultRowHeight="26" customHeight="1"/>'
+        '<cols><col min="1" max="1" width="38" customWidth="1"/>'
+        '<col min="2" max="2" width="20" customWidth="1"/>'
+        '<col min="3" max="3" width="16" customWidth="1"/></cols>'
+        f'<sheetData>{"".join(s2_rows)}</sheetData>'
+        '</worksheet>'
+    )
+
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="4">'
+        '<font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'
+        '<font><u/><sz val="11"/><color rgb="FF0563C1"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FF047857"/><name val="Calibri"/></font>'
+        '</fonts>'
+        '<fills count="4">'
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF059669"/><bgColor indexed="64"/></patternFill></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFECFDF5"/><bgColor indexed="64"/></patternFill></fill>'
+        '</fills>'
+        '<borders count="2">'
+        '<border><left/><right/><top/><bottom/><diagonal/></border>'
+        '<border>'
+        '<left style="thin"><color rgb="FFD9E2EC"/></left>'
+        '<right style="thin"><color rgb="FFD9E2EC"/></right>'
+        '<top style="thin"><color rgb="FFD9E2EC"/></top>'
+        '<bottom style="thin"><color rgb="FFD9E2EC"/></bottom>'
+        '<diagonal/></border>'
+        '</borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="6">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">'
+        '<alignment horizontal="center" vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1">'
+        '<alignment vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1">'
+        '<alignment horizontal="center" vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1">'
+        '<alignment vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">'
+        '<alignment horizontal="center" vertical="center"/></xf>'
+        '</cellXfs>'
+        '</styleSheet>'
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        '</Types>'
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+    wb_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Leads" sheetId="1" r:id="rId1"/>'
+        '<sheet name="الملخص" sheetId="2" r:id="rId2"/></sheets></workbook>'
+    )
+    wb_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '</Relationships>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("_rels/.rels", root_rels)
+        zf.writestr("xl/workbook.xml", wb_xml)
+        zf.writestr("xl/_rels/workbook.xml.rels", wb_rels)
+        zf.writestr("xl/styles.xml", styles_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet1_xml)
+        zf.writestr("xl/worksheets/sheet2.xml", sheet2_xml)
+        if hyperlinks:
+            s1_rels = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                + "".join(
+                    f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+                    f'Target="{_xml_escape(url)}" TargetMode="External"/>'
+                    for _, rid, url in hyperlinks
+                )
+                + "</Relationships>"
+            )
+            zf.writestr("xl/worksheets/_rels/sheet1.xml.rels", s1_rels)
+    return buf.getvalue()
 
 
 def to_csv(rows, cols=None, header=True):
@@ -772,10 +1092,10 @@ class Worker(threading.Thread):
             if self._browser:
                 self._browser.close()
                 self._browser = None
-        if stage == "websites" and (d["email"] or d.get("socials")) and rows and not stop.is_set():
+        if stage == "websites" and (d["email"] or d.get("socials") or d.get("tech")) and rows and not stop.is_set():
             n, unchecked = add_site_data(rows, max(deadline - time.monotonic(), EMAIL_MIN_SECONDS), email=d["email"],
                                          socials=d.get("socials"), verify=d.get("verify_emails"), stop=stop.is_set,
-                                         browser_sites=d.get("browser_sites", False))
+                                         browser_sites=d.get("browser_sites", False), tech=d.get("tech", False))
             self.log(f"job {jid}: website data for {n}/{sum(1 for r in rows if r['website'])} websites")
             if unchecked and not stop.is_set():
                 notes.append(f"{unchecked} website(s) not checked: ran out of time")
@@ -1181,7 +1501,29 @@ def find_emails(text, site=""):
     return sorted(found, key=lambda e: not own(e))[:3]
 
 
-def add_site_data(rows, seconds, email=True, socials=False, verify=False, get=None, stop=lambda: False, browser_sites=False):
+def find_tech(html):
+    """yes/no per ad/analytics signal, CMS platform, and mobile viewport support."""
+    if not html:
+        return dict.fromkeys(TECH_FIELDS, "")
+    yn = lambda hit: "yes" if hit else "no"
+    out = {k: yn(rx.search(html)) for k, rx in TECH_RE.items()}
+    out["cms"] = next((name for name, rx in CMS_RE if rx.search(html)), "")
+    out["mobile_friendly"] = yn(VIEWPORT_RE.search(html))
+    return out
+
+
+def intent_score(r):
+    """0-100 lead-readiness score based on ad pixels, analytics, reviews, rating and email."""
+    s = 35 * (r.get("fb_pixel") == "yes") + 25 * (r.get("google_ads_tag") == "yes")
+    s += 10 * (r.get("analytics") == "yes")
+    reviews = _int_val(r.get("review_count"))
+    s += 15 if reviews >= 50 else 8 if reviews >= 10 else 0
+    s += 10 * (_rating_key(r.get("review_rating")) >= 4.0)
+    s += 5 * bool((r.get("emails") or "").strip())
+    return s
+
+
+def add_site_data(rows, seconds, email=True, socials=False, verify=False, get=None, stop=lambda: False, browser_sites=False, tech=False):
     """HTTP lookups first; optional browser retries use separate workers and the remaining budget."""
     get = get or fetch
     end = time.monotonic() + seconds
@@ -1204,6 +1546,8 @@ def add_site_data(rows, seconds, email=True, socials=False, verify=False, get=No
             out["emails"] = ", ".join(found)
         if socials:
             out.update(find_socials(page))
+        if tech:
+            out.update(find_tech(page))
         return out
 
     def http_work(r):
@@ -1246,7 +1590,10 @@ def add_site_data(rows, seconds, email=True, socials=False, verify=False, get=No
                 out["website_fetch_status"] = merge_status(r.get("website_fetch_status"), rendered["status"])
                 return out
             missing = [r for r in completed if id(r) not in not_theirs and ((email and not r.get("emails"))
-                       or (socials and not any(r.get(k) for k in SOCIALS)))]
+                       or (socials and not any(r.get(k) for k in SOCIALS)) or (tech and not r.get("fb_pixel")))]
             # HTTP already checked these rows: retries the budget cut off are not "not checked".
             run(missing, retry, 2, min(end, time.monotonic() + 30), "budget_exhausted")
+    if tech:
+        for r in rows:
+            r["intent_score"] = str(intent_score(r))
     return len(enriched), pending

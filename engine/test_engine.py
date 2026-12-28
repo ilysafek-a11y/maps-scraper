@@ -1481,13 +1481,14 @@ class Outreach(Server):
                                             api_key="test-key", requester=fake_req)
         self.assertEqual(ai_res["messages"][0]["subject"], "فكرة لـ Atlas")
 
-        # Mark WhatsApp click persists in outreach_history
+        # Mark WhatsApp click persists as opened_whatsapp (not sent_whatsapp) so auto-send does not skip it
         code, _, _ = self.call("POST", "/api/v1/outreach/mark", {
             "job_id": jid, "channel": "whatsapp", "recipient": "https://wa.me/213540112233", "title": "Atlas Dental"
         })
         self.assertEqual(code, 200)
         d2 = json.loads(self.call("GET", f"/api/v1/jobs/{jid}/leads")[1])
-        self.assertTrue(d2["leads"][0]["sent_whatsapp"])
+        self.assertTrue(d2["leads"][0]["opened_whatsapp"])
+        self.assertFalse(d2["leads"][0]["sent_whatsapp"])
 
         # Mocked SMTP runner sends, logs, and skips duplicates on second run
         sent_msgs = []
@@ -1536,7 +1537,7 @@ class Outreach(Server):
         code, stop_body, _ = self.call("POST", "/api/v1/outreach/stop", {})
         self.assertEqual((code, json.loads(stop_body)), (200, {"stopped": False}))
 
-        # WhatsAppRunner paced sender + duplicate skipping + HTTP status/validation
+        # WhatsAppRunner sends to opened lead + new lead, then skips sent leads on repeat run
         wa_sent = []
         wa = outreach.WhatsAppRunner()
         wa.start(self.store, jid, [
@@ -1545,9 +1546,14 @@ class Outreach(Server):
         ], delay_sec=0, skip_sent=True, sender_fn=lambda dg, txt: wa_sent.append((dg, txt)))
         wa.wait(timeout=2)
         wst = wa.status()
-        # Atlas Dental was already marked via /outreach/mark above, so it is skipped; Beauty Clinic is sent!
-        self.assertEqual((wst["running"], wst["sent"], wst["skipped"], wst["failed"]), (False, 1, 1, 0))
-        self.assertEqual(wa_sent, [("213661223344", "عرض جديد")])
+        self.assertEqual((wst["running"], wst["sent"], wst["skipped"], wst["failed"]), (False, 2, 0, 0))
+        self.assertEqual(wa_sent, [("213540112233", "مرحبا"), ("213661223344", "عرض جديد")])
+
+        wa.start(self.store, jid, [
+            {"index": 0, "whatsapp_url": "https://wa.me/213540112233", "title": "Atlas Dental", "body": "مرحبا"},
+        ], delay_sec=0, skip_sent=True, sender_fn=lambda dg, txt: wa_sent.append((dg, txt)))
+        wa.wait(timeout=2)
+        self.assertEqual((wa.status()["sent"], wa.status()["skipped"]), (0, 1))
 
         code, wst_body, _ = self.call("GET", "/api/v1/outreach/whatsapp/status")
         self.assertEqual(code, 200)

@@ -89,8 +89,9 @@ def prepare_leads(csv_bytes, sent_keys=None):
             "cms": (r.get("cms") or "").strip(),
             "fb_pixel": (r.get("fb_pixel") or "").strip(),
             "google_ads_tag": (r.get("google_ads_tag") or "").strip(),
-            "sent_email": bool(email_rec),
-            "sent_whatsapp": bool(wa_rec),
+            "sent_email": (email_rec or {}).get("status") == "sent",
+            "sent_whatsapp": (wa_rec or {}).get("status") == "sent",
+            "opened_whatsapp": (wa_rec or {}).get("status") == "opened",
         })
     return leads
 
@@ -514,13 +515,15 @@ class OutreachRunner:
                 with self.lock:
                     self.state["current"] = it["title"]
 
-                if rec in seen_batch or (skip_sent and ("email", rec) in history):
+                already_sent = skip_sent and (history.get(("email", rec)) or {}).get("status") == "sent"
+                if rec in seen_batch or already_sent:
+                    reason = "بريد مكرر في القائمة" if rec in seen_batch else "تمت مراسلته مسبقاً"
                     with self.lock:
                         self.state["done"] += 1
                         self.state["skipped"] += 1
                         self.state["items"].append({
                             "index": it["index"], "recipient": rec, "title": it["title"],
-                            "status": "skipped", "error": "تمت مراسلته مسبقاً",
+                            "status": "skipped", "error": reason,
                         })
                     continue
 
@@ -823,13 +826,15 @@ class WhatsAppRunner:
                 with self.lock:
                     self.state["current"] = it["title"]
 
-                if rec in seen_batch or (skip_sent and ("whatsapp", rec) in history):
+                already_sent = skip_sent and (history.get(("whatsapp", rec)) or {}).get("status") == "sent"
+                if rec in seen_batch or already_sent:
+                    reason = "رقم مكرر في القائمة" if rec in seen_batch else "تمت مراسلته مسبقاً"
                     with self.lock:
                         self.state["done"] += 1
                         self.state["skipped"] += 1
                         self.state["items"].append({
                             "index": it["index"], "recipient": it["wa_url"], "title": it["title"],
-                            "status": "skipped", "error": "تمت مراسلته مسبقاً",
+                            "status": "skipped", "error": reason,
                         })
                     continue
 

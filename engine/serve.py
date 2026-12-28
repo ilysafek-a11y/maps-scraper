@@ -1553,7 +1553,7 @@ function renderOutreach() {{
       waLink = document.createElement('a'); waLink.className = 'btn-wa'; waLink.href = waHref(l);
       waLink.target = '_blank'; waLink.rel = 'noopener noreferrer'; waLink.textContent = 'إرسال واتساب';
       waLink.addEventListener('click', () => {{
-        l.sent_whatsapp = true;
+        l.opened_whatsapp = true;
         api('POST', '/api/v1/outreach/mark', {{job_id: orJob ? orJob.ID : '', channel: 'whatsapp', recipient: l.whatsapp_url, title: l.title}})
           .then(() => renderOutreach()).catch(() => {{}});
       }});
@@ -1562,8 +1562,9 @@ function renderOutreach() {{
     const st = document.createElement('span');
     const stKind = l.liveStatus === 'failed' ? 'bad' : (l.liveStatus === 'sent' || l.sent_email || l.sent_whatsapp ? 'ok' : '');
     st.className = 'mini-badge ' + stKind;
-    st.textContent = l.liveStatus === 'sent' ? 'تم الإرسال' : l.liveStatus === 'failed' ? ('فشل: ' + (l.liveError || ''))
-      : l.liveStatus === 'skipped' ? 'متخطّى' : (l.sent_email || l.sent_whatsapp) ? 'تمت مراسلته' : 'جاهز';
+    st.textContent = l.liveStatus === 'sent' ? 'تم الإرسال ✓' : l.liveStatus === 'failed' ? ('فشل: ' + (l.liveError || ''))
+      : l.liveStatus === 'skipped' ? (l.liveError ? ('متخطّى: ' + l.liveError) : 'متخطّى')
+      : (l.sent_email || l.sent_whatsapp) ? 'تمت مراسلته ✓' : l.opened_whatsapp ? 'تم فتح الرابط' : 'جاهز';
     wrap.appendChild(st); tdAct.appendChild(wrap); tr.appendChild(tdAct);
     tb.appendChild(tr);
   }}

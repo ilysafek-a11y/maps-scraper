@@ -12,7 +12,7 @@ import threading, time, unittest, unittest.mock, urllib.parse, urllib.request, u
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import browser, details, jobs, maps, serve  # noqa: E402
+import browser, details, jobs, maps, outreach, serve  # noqa: E402
 from cdp import CDPError  # noqa: E402
 
 GOOD = {"name": "t", "keywords": ["cafes in Austin"], "lang": "en", "lat": "30.2", "lon": "-97.7", "max_time": 60}
@@ -1433,6 +1433,113 @@ class Presets(Server):
         self.assertTrue(dz and dz[0]["label"] == "Algiers, DZ" and "الجزائر" in dz[0]["display"])
         ae = self.cities("ابوظبي")
         self.assertTrue(ae and ae[0]["label"] == "Abu Dhabi, AE")
+
+
+class Outreach(Server):
+    def test_leads_generate_mark_and_paced_send(self):
+        jid = json.loads(self.call("POST", "/api/v1/jobs", dict(GOOD, tech=True))[1])["id"]
+        self.store.append(jid, [
+            dict(jobs.to_row(place(30, title="Atlas Dental", phone="0540 11 22 33",
+                                   website="", emails="info@atlas.dz, noreply@atlas.dz", review_rating=4.9), "k")),
+            dict(jobs.to_row(place(31, title="Sahara Cafe", phone="021 55 66 77",
+                                   website="https://sahara.dz", emails="", review_rating=4.2), "k")),
+        ], jobs.fields({"tech": True}))
+
+        code, body, _ = self.call("GET", f"/api/v1/jobs/{jid}/leads")
+        self.assertEqual(code, 200)
+        d = json.loads(body)
+        self.assertEqual((d["total"], d["with_email"], d["with_whatsapp"]), (2, 1, 1))
+        self.assertEqual(d["leads"][0]["whatsapp_url"], "https://wa.me/213540112233")
+        self.assertEqual(d["leads"][0]["email"], "info@atlas.dz")
+        self.assertEqual(d["leads"][1]["whatsapp_url"], "")
+
+        # Template generation works offline without any API key
+        code, gbody, _ = self.call("POST", "/api/v1/outreach/generate", {
+            "job_id": jid, "provider": "template", "language": "dz",
+            "offer": "نخدمولكم موقع احترافي بالذكاء الاصطناعي"
+        })
+        self.assertEqual(code, 200)
+        msgs = json.loads(gbody)["messages"]
+        self.assertEqual(len(msgs), 2)
+        self.assertIn("Atlas Dental", msgs[0]["body"])
+        self.assertIn("موقع إلكتروني", msgs[0]["body"])
+
+        # Missing Gemini key fails cleanly with 422
+        code, _, _ = self.call("POST", "/api/v1/outreach/generate", {
+            "job_id": jid, "provider": "gemini", "api_key": ""
+        })
+        self.assertEqual(code, 422)
+
+        # Mocked Gemini requester works cleanly
+        def fake_req(url, headers, payload):
+            self.assertEqual(headers.get("x-goog-api-key"), "test-key")
+            return {"candidates": [{"content": {"parts": [{"text": json.dumps([
+                {"index": 0, "subject": "فكرة لـ Atlas", "body": "مرحبا Atlas Dental\nعرض خاص"}
+            ])}]}}]}
+
+        ai_res = outreach.generate_messages(d["leads"][:1], provider="gemini", offer="موقع",
+                                            api_key="test-key", requester=fake_req)
+        self.assertEqual(ai_res["messages"][0]["subject"], "فكرة لـ Atlas")
+
+        # Mark WhatsApp click persists in outreach_history
+        code, _, _ = self.call("POST", "/api/v1/outreach/mark", {
+            "job_id": jid, "channel": "whatsapp", "recipient": "https://wa.me/213540112233", "title": "Atlas Dental"
+        })
+        self.assertEqual(code, 200)
+        d2 = json.loads(self.call("GET", f"/api/v1/jobs/{jid}/leads")[1])
+        self.assertTrue(d2["leads"][0]["sent_whatsapp"])
+
+        # Mocked SMTP runner sends, logs, and skips duplicates on second run
+        sent_msgs = []
+
+        class FakeSMTP:
+            def __init__(self, host, port, ctx):
+                self.host, self.port = host, port
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def login(self, user, secret):
+                self.auth = (user, secret)
+
+            def send_message(self, msg):
+                sent_msgs.append((msg["From"], msg["To"], msg["Subject"], msg.get_content().strip()))
+
+        runner = outreach.OutreachRunner()
+        runner.start(self.store, jid, [
+            {"index": 0, "email": "info@atlas.dz", "title": "Atlas Dental",
+             "subject": "عرض\r\nمهم", "body": "رسالة أولى"}
+        ], "me@gmail.com", "abcd efgh ijkl mnop", delay_sec=0, smtp_factory=FakeSMTP)
+        runner.wait(timeout=2)
+        st = runner.status()
+        self.assertEqual((st["running"], st["sent"], st["failed"], st["skipped"]), (False, 1, 0, 0))
+        self.assertEqual((sent_msgs[0][0], sent_msgs[0][1], sent_msgs[0][2]), ("me@gmail.com", "info@atlas.dz", "عرض مهم"))
+
+        # Second run with skip_sent=True skips duplicate
+        runner.start(self.store, jid, [
+            {"index": 0, "email": "info@atlas.dz", "title": "Atlas Dental",
+             "subject": "ثانية", "body": "رسالة ثانية"}
+        ], "me@gmail.com", "abcd efgh ijkl mnop", delay_sec=0, skip_sent=True, smtp_factory=FakeSMTP)
+        runner.wait(timeout=2)
+        st2 = runner.status()
+        self.assertEqual((st2["sent"], st2["skipped"]), (0, 1))
+
+        # HTTP /api/v1/outreach/send validation + /api/v1/outreach/status + /api/v1/outreach/stop
+        code, _, _ = self.call("POST", "/api/v1/outreach/send", {"job_id": jid, "sender_email": "bad", "items": []})
+        self.assertEqual(code, 422)
+        code, st_body, _ = self.call("GET", "/api/v1/outreach/status")
+        self.assertEqual(code, 200)
+        self.assertIn("running", json.loads(st_body))
+        code, stop_body, _ = self.call("POST", "/api/v1/outreach/stop", {})
+        self.assertEqual((code, json.loads(stop_body)), (200, {"stopped": False}))
+
+        # UI assertions for Outreach section
+        ui = self.call("GET", "/")[1].decode()
+        for el in ('id="outreach-card"', 'id="or-provider"', 'id="or-gen"', 'id="or-send"', "تواصل AI"):
+            self.assertIn(el, ui)
 
     def test_data(self):
         self.assertEqual(len({t.lower() for t in serve.TYPES}), len(serve.TYPES))  # no duplicate business types

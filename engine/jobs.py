@@ -610,6 +610,17 @@ class Store:
                             "error TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '{}')")
             if "progress" not in [c[1] for c in self.db.execute("PRAGMA table_info(jobs)")]:  # a P1 or P2 store
                 self.db.execute("ALTER TABLE jobs ADD COLUMN progress TEXT NOT NULL DEFAULT '{}'")
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS outreach_log ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "channel TEXT NOT NULL, "
+                "recipient TEXT NOT NULL, "
+                "job_id TEXT NOT NULL, "
+                "title TEXT NOT NULL DEFAULT '', "
+                "status TEXT NOT NULL DEFAULT 'sent', "
+                "sent_at TEXT NOT NULL)"
+            )
+            self.db.execute("CREATE INDEX IF NOT EXISTS idx_outreach_rec ON outreach_log (channel, recipient)")
 
     SELECT = "SELECT id, name, date, status, data, error, progress FROM jobs"
 
@@ -687,6 +698,26 @@ class Store:
                 except OSError:
                     pass
         return bool(gone)
+
+    def log_outreach(self, channel, recipient, job_id, title="", status="sent"):
+        rec = (recipient or "").strip().lower()
+        if not channel or not rec:
+            return
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT INTO outreach_log (channel, recipient, job_id, title, status, sent_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (str(channel)[:32], rec[:320], str(job_id)[:64], str(title)[:200], str(status)[:32], utc_now()),
+            )
+
+    def outreach_history(self):
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT channel, recipient, status, sent_at, job_id FROM outreach_log ORDER BY id ASC"
+            ).fetchall()
+        out = {}
+        for ch, rec, status, sent_at, jid in rows:
+            out[(ch, rec)] = {"status": status, "sent_at": sent_at, "job_id": jid}
+        return out
 
     def import_kit1(self, folder, log=print):
         """Kit 1.x's jobs and their CSVs, from the old engine's data folder (docker-compose.yml mounts

@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import browser, jobs  # noqa: E402
+import browser, jobs, outreach  # noqa: E402
 
 for _stream in (sys.stdout, sys.stderr):  # ✓ and accented names on a Windows cp1252 console
     try:
@@ -88,7 +88,7 @@ MAX_BODY = 1 << 20
 LOCAL = r"(localhost|127\.0\.0\.1|\[::1\])"
 HOST_OK = re.compile(rf"^{LOCAL}(:\d{{1,5}})?$", re.I)
 ORIGIN_OK = re.compile(rf"^https?://{LOCAL}(:\d{{1,5}})?$", re.I)
-JOB_PATH = re.compile(r"^/api/v1/jobs/([0-9a-f-]{36})(/download)?$")
+JOB_PATH = re.compile(r"^/api/v1/jobs/([0-9a-f-]{36})(/download|/leads)?$")
 JOB_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _log_lock = threading.Lock()
 _REPLIED = object()  # body() answered the request itself (a bad body)
@@ -888,6 +888,112 @@ progress::-webkit-progress-value {{ background: linear-gradient(90deg, var(--go)
 .empty-box {{ display: grid; justify-items: center; gap: 8px; }}
 .empty-box svg {{ color: var(--muted); opacity: .8; }}
 
+/* AI Outreach panel */
+.btn-ai {{
+  background: color-mix(in srgb, var(--tag) 14%, var(--sheet));
+  border-color: color-mix(in srgb, var(--tag) 45%, var(--rule));
+  color: var(--tag);
+}}
+.btn-ai:hover {{
+  background: var(--tag);
+  border-color: var(--tag);
+  color: var(--go-ink);
+}}
+.outreach-grid {{
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  margin-bottom: 14px;
+}}
+.outreach-field {{ display: grid; gap: 6px; align-content: start; min-width: 0; }}
+.outreach-field > label {{ font-size: .84rem; font-weight: 600; color: var(--soft); }}
+.outreach-field input, .outreach-field select, .outreach-field textarea {{
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  color: var(--ink);
+  background: var(--sheet-2);
+  border: 1.5px solid var(--rule-strong);
+  border-radius: 10px;
+  font: inherit;
+  font-size: .9rem;
+}}
+.outreach-field select option {{ background: var(--sheet); color: var(--ink); }}
+.outreach-field textarea {{ min-height: 76px; resize: vertical; line-height: 1.5; }}
+.outreach-field input:focus, .outreach-field select:focus, .outreach-field textarea:focus {{
+  outline: none;
+  background: var(--sheet);
+  border-color: var(--go);
+  box-shadow: 0 0 0 3px var(--ring);
+}}
+.outreach-wide {{ grid-column: 1 / -1; }}
+.filter-bar {{ display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 12px; align-items: center; }}
+.filter-btn {{
+  padding: 5px 12px;
+  min-height: 32px;
+  border-radius: 999px;
+  font-size: .82rem;
+}}
+.filter-btn.active {{
+  background: color-mix(in srgb, var(--go) 16%, var(--sheet));
+  border-color: var(--go);
+  color: var(--go);
+}}
+.msg-edit {{ display: grid; gap: 6px; min-width: 240px; }}
+.msg-edit input, .msg-edit textarea {{
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  color: var(--ink);
+  background: var(--sheet-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  font: inherit;
+  font-size: .84rem;
+}}
+.msg-edit textarea {{ min-height: 68px; resize: vertical; line-height: 1.45; }}
+.btn-wa {{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  font-size: .8rem;
+  font-weight: 700;
+  text-decoration: none;
+  color: #fff;
+  background: #16a34a;
+  border: 1px solid #15803d;
+  white-space: nowrap;
+}}
+.btn-wa:hover {{ filter: brightness(1.08); }}
+.mini-meta {{ font-size: .78rem; color: var(--soft); margin-top: 4px; direction: auto; }}
+.mini-badge {{
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: .74rem;
+  font-weight: 600;
+  background: var(--sheet-2);
+  border: 1px solid var(--rule);
+  color: var(--soft);
+}}
+.mini-badge.ok {{ color: var(--go); border-color: color-mix(in srgb, var(--go) 35%, transparent); }}
+.mini-badge.bad {{ color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }}
+.gmail-box {{
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--sheet-2) 65%, var(--sheet));
+  border: 1px solid var(--rule);
+}}
+.gmail-box h3 {{ margin: 0 0 10px; font-size: 1rem; }}
+.outreach-actions {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }}
+.ltr-input {{ direction: ltr; text-align: left; }}
+
 @media (max-width: 640px) {{
   main {{ padding: 14px 12px 56px; gap: 14px; }}
   .card {{ padding: 16px; border-radius: 14px; }}
@@ -1026,6 +1132,100 @@ progress::-webkit-progress-value {{ background: linear-gradient(90deg, var(--go)
   </div>
 <div class="scroll"><table><thead><tr><th>البحث</th><th>تاريخ الإنشاء</th><th>الحالة</th><th>النتائج</th></tr></thead>
 <tbody id="jobs"></tbody></table></div></section>
+<section class="card" id="outreach-card" aria-labelledby="h-outreach" hidden>
+  <div class="sec-head">
+    <div class="sec-title">
+      <h2 id="h-outreach">التواصل الذكي (AI Outreach)</h2>
+      <p class="sec-sub" id="or-sub">توليد رسائل مخصصة بالذكاء الاصطناعي + إرسال آمن عبر واتساب وGmail.</p>
+    </div>
+    <div class="stats">
+      <span class="stat-pill"><b id="or-total">0</b> عميل</span>
+      <span class="stat-pill"><b id="or-wa-cnt">0</b> واتساب</span>
+      <span class="stat-pill"><b id="or-em-cnt">0</b> بريد إلكتروني</span>
+      <button type="button" id="or-close">إغلاق</button>
+    </div>
+  </div>
+  <div class="outreach-grid">
+    <div class="outreach-field">
+      <label for="or-provider">محرك الذكاء الاصطناعي</label>
+      <select id="or-provider">
+        <option value="template">قالب ذكي تلقائي (بدون مفتاح)</option>
+        <option value="gemini">Google Gemini</option>
+        <option value="openai">OpenAI / متوافق</option>
+        <option value="ollama">Ollama (محلي مجاني)</option>
+      </select>
+    </div>
+    <div class="outreach-field" id="or-key-wrap" hidden>
+      <label for="or-ai-key">مفتاح AI API (لا يُحفظ على القرص)</label>
+      <input id="or-ai-key" class="ltr-input" type="password" autocomplete="off" placeholder="AIza... أو sk-...">
+    </div>
+    <div class="outreach-field" id="or-model-wrap" hidden>
+      <label for="or-model">الموديل</label>
+      <input id="or-model" class="ltr-input" placeholder="gemini-2.5-flash">
+    </div>
+    <div class="outreach-field">
+      <label for="or-lang">لغة / أسلوب الرسالة</label>
+      <select id="or-lang">
+        <option value="ar">العربية الفصحى</option>
+        <option value="dz">الدارجة الجزائرية</option>
+        <option value="fr">الفرنسية</option>
+        <option value="en">الإنجليزية</option>
+      </select>
+    </div>
+    <div class="outreach-field outreach-wide">
+      <label for="or-offer">وصف خدمتك أو رسالتك الأساسية</label>
+      <textarea id="or-offer" placeholder="مثال: نساعد الأنشطة التجارية على إنشاء موقع احترافي وإطلاق إعلانات ممولة لجلب عملاء جدد يومياً."></textarea>
+    </div>
+  </div>
+  <div class="outreach-actions">
+    <button type="button" class="primary" id="or-gen">توليد رسائل مخصصة للعملاء</button>
+    <p id="or-gen-msg" role="status" aria-live="polite"></p>
+  </div>
+  <div class="filter-bar">
+    <button type="button" class="filter-btn active" data-orfilter="all">الكل</button>
+    <button type="button" class="filter-btn" data-orfilter="whatsapp">لديهم واتساب</button>
+    <button type="button" class="filter-btn" data-orfilter="email">لديهم بريد إلكتروني</button>
+    <button type="button" class="filter-btn" data-orfilter="nosite">بدون موقع إلكتروني</button>
+    <label class="chip"><input type="checkbox" id="or-sel-all" checked> تحديد الكل للإرسال البريدي</label>
+  </div>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>تحديد</th><th>النشاط التجاري</th><th>بيانات التواصل</th><th>الرسالة المخصصة (قابلة للتعديل)</th><th>واتساب والحالة</th></tr></thead>
+      <tbody id="or-leads"></tbody>
+    </table>
+  </div>
+  <div class="gmail-box">
+    <h3>إرسال تلقائي متدرج عبر Gmail (بضوابط حماية الحساب)</h3>
+    <div class="outreach-grid">
+      <div class="outreach-field">
+        <label for="or-gmail">بريد Gmail المرسل</label>
+        <input id="or-gmail" class="ltr-input" type="email" autocomplete="off" placeholder="example@gmail.com">
+      </div>
+      <div class="outreach-field">
+        <label for="or-pass">كلمة مرور التطبيقات (App Password)</label>
+        <input id="or-pass" class="ltr-input" type="password" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx">
+      </div>
+      <div class="outreach-field">
+        <label for="or-delay">الفاصل بين الرسائل (ثوانٍ)</label>
+        <input id="or-delay" type="number" min="5" max="300" value="15">
+      </div>
+      <div class="outreach-field">
+        <label for="or-limit">الحد الأقصى للحملة</label>
+        <input id="or-limit" type="number" min="1" max="100" value="25">
+      </div>
+    </div>
+    <label class="chip"><input type="checkbox" id="or-skip-sent" checked> تخطي العملاء الذين تمت مراسلتهم مسبقاً (منع التكرار)</label>
+    <div class="outreach-actions">
+      <button type="button" class="primary" id="or-send">بدء الإرسال التلقائي عبر Gmail</button>
+      <button type="button" class="btn-del" id="or-stop" hidden>إيقاف الإرسال</button>
+      <p id="or-send-msg" role="status" aria-live="polite"></p>
+    </div>
+    <div class="prog-wrap" id="or-prog-wrap" hidden>
+      <progress id="or-prog" max="100" value="0"></progress>
+      <span class="pct" id="or-pct">0%</span>
+    </div>
+  </div>
+</section>
 </main>
 <script nonce="{nonce}">
 const $ = id => document.getElementById(id);
@@ -1098,6 +1298,7 @@ async function load() {{
       }}
       const act = cell(tr, ''), row = document.createElement('div'); row.className = 'row'; act.appendChild(row);
       if (j.Status !== 'pending' || (j.Progress || {{}}).places) {{
+        button(row, 'تواصل AI', () => openOutreach(j), 'btn-ai');
         button(row, 'Excel (.xlsx)', () => download(j, 'xlsx'), 'btn-dl'); button(row, 'CSV العملاء', () => download(j, 'leads')); button(row, 'CSV الكامل', () => download(j, 'csv')); button(row, 'JSON', () => download(j, 'json'));
       }}
       button(row, 'حذف', () => remove(j), 'btn-del');
@@ -1225,6 +1426,187 @@ $('f').addEventListener('submit', async ev => {{
   finally {{ go.disabled = false; gl.textContent = 'بدء الاستخراج'; load(); }}
 }});
 load(); setInterval(load, 3000);
+let orJob = null, orLeads = [], orFilter = 'all', orPoll = 0;
+const OR_DEFAULTS = {{template: '', gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', ollama: 'llama3.2'}};
+function sayOr(id, text, kind) {{ const el = $(id); el.textContent = text; el.className = kind || ''; }}
+function updateProviderUI() {{
+  const p = $('or-provider').value;
+  $('or-key-wrap').hidden = (p === 'template' || p === 'ollama');
+  $('or-model-wrap').hidden = (p === 'template');
+  $('or-model').placeholder = OR_DEFAULTS[p] || '';
+}}
+$('or-provider').addEventListener('change', updateProviderUI);
+updateProviderUI();
+$('or-close').addEventListener('click', () => {{ $('outreach-card').hidden = true; }});
+document.querySelectorAll('[data-orfilter]').forEach(btn => {{
+  btn.addEventListener('click', () => {{
+    orFilter = btn.getAttribute('data-orfilter');
+    document.querySelectorAll('[data-orfilter]').forEach(b => b.classList.toggle('active', b === btn));
+    renderOutreach();
+  }});
+}});
+$('or-sel-all').addEventListener('change', () => {{
+  const checked = $('or-sel-all').checked;
+  for (const l of visibleOrLeads()) if (l.email) l.selected = checked;
+  renderOutreach();
+}});
+function visibleOrLeads() {{
+  return orLeads.filter(l => {{
+    if (orFilter === 'whatsapp') return !!l.whatsapp_url;
+    if (orFilter === 'email') return !!l.email;
+    if (orFilter === 'nosite') return !l.website;
+    return true;
+  }});
+}}
+function waHref(lead) {{
+  if (!lead.whatsapp_url) return '';
+  return lead.whatsapp_url + '?text=' + encodeURIComponent(lead.body || '');
+}}
+function renderOutreach() {{
+  const tb = $('or-leads'); tb.replaceChildren();
+  const rows = visibleOrLeads();
+  if (!rows.length) {{
+    const tr = document.createElement('tr'), td = document.createElement('td');
+    td.colSpan = 5; td.className = 'empty-cell'; td.textContent = 'لا توجد نتائج مطابقة لهذا الفلتر.';
+    tr.appendChild(td); tb.appendChild(tr); return;
+  }}
+  for (const l of rows) {{
+    const tr = document.createElement('tr');
+    const tdSel = document.createElement('td');
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.disabled = !l.email; cb.checked = !!(l.email && l.selected);
+    cb.addEventListener('change', () => {{ l.selected = cb.checked; }});
+    tdSel.appendChild(cb); tr.appendChild(tdSel);
+
+    const tdBiz = document.createElement('td');
+    const nm = document.createElement('div'); nm.className = 'job-name'; nm.textContent = l.title || 'بدون اسم';
+    const meta = document.createElement('div'); meta.className = 'mini-meta';
+    meta.textContent = [l.category, l.review_rating ? ('★ ' + l.review_rating) : '', l.address].filter(Boolean).join(' · ');
+    tdBiz.append(nm, meta);
+    if (!l.website) {{ const b = document.createElement('span'); b.className = 'mini-badge'; b.textContent = 'بدون موقع'; tdBiz.appendChild(b); }}
+    else if (l.intent_score !== '') {{ const b = document.createElement('span'); b.className = 'mini-badge'; b.textContent = 'جاهزية: ' + l.intent_score; tdBiz.appendChild(b); }}
+    tr.appendChild(tdBiz);
+
+    const tdCon = document.createElement('td');
+    if (l.phone) {{ const p = document.createElement('div'); p.className = 'mini-meta'; p.textContent = l.phone; tdCon.appendChild(p); }}
+    if (l.email) {{ const e = document.createElement('div'); e.className = 'mini-meta'; e.textContent = l.email; tdCon.appendChild(e); }}
+    if (!l.phone && !l.email) {{ const n = document.createElement('span'); n.className = 'mini-meta'; n.textContent = 'لا توجد بيانات تواصل'; tdCon.appendChild(n); }}
+    tr.appendChild(tdCon);
+
+    const tdMsg = document.createElement('td');
+    const box = document.createElement('div'); box.className = 'msg-edit';
+    const subj = document.createElement('input'); subj.type = 'text'; subj.value = l.subject || ''; subj.placeholder = 'موضوع البريد...';
+    const body = document.createElement('textarea'); body.rows = 3; body.value = l.body || ''; body.placeholder = 'نص الرسالة...';
+    let waLink = null;
+    subj.addEventListener('input', () => {{ l.subject = subj.value; }});
+    body.addEventListener('input', () => {{ l.body = body.value; if (waLink) waLink.href = waHref(l); }});
+    box.append(subj, body); tdMsg.appendChild(box); tr.appendChild(tdMsg);
+
+    const tdAct = document.createElement('td');
+    const wrap = document.createElement('div'); wrap.className = 'row';
+    if (l.whatsapp_url) {{
+      waLink = document.createElement('a'); waLink.className = 'btn-wa'; waLink.href = waHref(l);
+      waLink.target = '_blank'; waLink.rel = 'noopener noreferrer'; waLink.textContent = 'إرسال واتساب';
+      waLink.addEventListener('click', () => {{
+        l.sent_whatsapp = true;
+        api('POST', '/api/v1/outreach/mark', {{job_id: orJob ? orJob.ID : '', channel: 'whatsapp', recipient: l.whatsapp_url, title: l.title}})
+          .then(() => renderOutreach()).catch(() => {{}});
+      }});
+      wrap.appendChild(waLink);
+    }}
+    const st = document.createElement('span');
+    const stKind = l.liveStatus === 'failed' ? 'bad' : (l.liveStatus === 'sent' || l.sent_email || l.sent_whatsapp ? 'ok' : '');
+    st.className = 'mini-badge ' + stKind;
+    st.textContent = l.liveStatus === 'sent' ? 'تم الإرسال' : l.liveStatus === 'failed' ? ('فشل: ' + (l.liveError || ''))
+      : l.liveStatus === 'skipped' ? 'متخطّى' : (l.sent_email || l.sent_whatsapp) ? 'تمت مراسلته' : 'جاهز';
+    wrap.appendChild(st); tdAct.appendChild(wrap); tr.appendChild(tdAct);
+    tb.appendChild(tr);
+  }}
+}}
+async function openOutreach(j) {{
+  try {{
+    const r = await api('GET', '/api/v1/jobs/' + j.ID + '/leads');
+    const d = await r.json();
+    if (!r.ok) return say(d.message || 'تعذر تحميل العملاء.', 'bad');
+    orJob = j;
+    orLeads = (d.leads || []).map(l => ({{...l, selected: !!l.email, subject: '', body: '', liveStatus: '', liveError: ''}}));
+    $('or-sub').textContent = 'المهمة: ' + j.Name;
+    $('or-total').textContent = d.total || orLeads.length;
+    $('or-wa-cnt').textContent = d.with_whatsapp || 0;
+    $('or-em-cnt').textContent = d.with_email || 0;
+    $('outreach-card').hidden = false;
+    $('outreach-card').scrollIntoView({{behavior: 'smooth', block: 'start'}});
+    await generateOutreach(true);
+  }} catch (e) {{ say(e.message, 'bad'); }}
+}}
+async function generateOutreach(silentTemplate) {{
+  if (!orJob || !orLeads.length) return;
+  const prov = silentTemplate && $('or-provider').value !== 'template' && !$('or-ai-key').value.trim() && $('or-provider').value !== 'ollama'
+    ? 'template' : $('or-provider').value;
+  const btn = $('or-gen'); btn.disabled = true;
+  if (!silentTemplate) sayOr('or-gen-msg', 'جاري توليد الرسائل المخصصة...', '');
+  try {{
+    const r = await api('POST', '/api/v1/outreach/generate', {{
+      job_id: orJob.ID, provider: prov, offer: $('or-offer').value, language: $('or-lang').value,
+      api_key: $('or-ai-key').value.trim(), model: $('or-model').value.trim()
+    }});
+    const d = await r.json();
+    if (!r.ok) return sayOr('or-gen-msg', d.message || 'تعذر توليد الرسائل.', 'bad');
+    const map = new Map((d.messages || []).map(m => [m.index, m]));
+    for (const l of orLeads) {{
+      const m = map.get(l.index);
+      if (m) {{ l.subject = m.subject || ''; l.body = m.body || ''; }}
+    }}
+    renderOutreach();
+    if (!silentTemplate) sayOr('or-gen-msg', (d.warnings && d.warnings[0]) || ('تم تجهيز ' + (d.messages || []).length + ' رسالة مخصصة.'), 'ok');
+  }} catch (e) {{ sayOr('or-gen-msg', e.message, 'bad'); }}
+  finally {{ btn.disabled = false; }}
+}}
+$('or-gen').addEventListener('click', () => generateOutreach(false));
+async function pollOutreachStatus() {{
+  try {{
+    const r = await api('GET', '/api/v1/outreach/status');
+    if (!r.ok) return;
+    const s = await r.json();
+    const byIdx = new Map((s.items || []).map(it => [it.index, it]));
+    for (const l of orLeads) {{
+      const it = byIdx.get(l.index);
+      if (it) {{ l.liveStatus = it.status; l.liveError = it.error || ''; if (it.status === 'sent') l.sent_email = true; }}
+    }}
+    const pct = s.total ? Math.round((s.done / s.total) * 100) : 0;
+    $('or-prog-wrap').hidden = !s.total;
+    $('or-prog').value = pct;
+    $('or-pct').textContent = pct + '%';
+    $('or-stop').hidden = !s.running;
+    $('or-send').disabled = !!s.running;
+    const summary = 'تم الإرسال: ' + s.sent + ' · متخطّى: ' + s.skipped + ' · فشل: ' + s.failed + (s.current ? (' · الحالي: ' + s.current) : '');
+    sayOr('or-send-msg', s.error ? (summary + ' — ' + s.error) : summary, s.failed && !s.sent ? 'bad' : 'ok');
+    renderOutreach();
+    if (!s.running && orPoll) {{ clearInterval(orPoll); orPoll = 0; }}
+  }} catch (e) {{}}
+}}
+$('or-send').addEventListener('click', async () => {{
+  if (!orJob) return;
+  const items = orLeads.filter(l => l.selected && l.email && (l.body || '').trim()).map(l => ({{
+    index: l.index, email: l.email, title: l.title, subject: l.subject, body: l.body
+  }}));
+  if (!items.length) return sayOr('or-send-msg', 'اختر عميلاً واحداً على الأقل لديه بريد إلكتروني ورسالة جاهزة.', 'bad');
+  try {{
+    const r = await api('POST', '/api/v1/outreach/send', {{
+      job_id: orJob.ID, sender_email: $('or-gmail').value.trim(), app_password: $('or-pass').value,
+      delay_sec: +$('or-delay').value || 15, max_count: +$('or-limit').value || 25,
+      skip_sent: $('or-skip-sent').checked, items
+    }});
+    const d = await r.json();
+    if (!r.ok) return sayOr('or-send-msg', d.message || 'تعذر بدء الإرسال.', 'bad');
+    sayOr('or-send-msg', 'بدأ الإرسال التلقائي المتدرج...', 'ok');
+    if (orPoll) clearInterval(orPoll);
+    pollOutreachStatus();
+    orPoll = setInterval(pollOutreachStatus, 1500);
+  }} catch (e) {{ sayOr('or-send-msg', e.message, 'bad'); }}
+}});
+$('or-stop').addEventListener('click', () => {{
+  api('POST', '/api/v1/outreach/stop', {{}}).then(() => pollOutreachStatus()).catch(() => {{}});
+}});
 (function () {{  // update notice: GitHub's latest release once a day, shown only when it is newer than this copy
   const key = 'gmskit-update', day = 86400000, mine = '{version}';
   const num = v => (String(v).replace(/^v/, '').split('.').slice(0, 3).map(x => parseInt(x, 10) || 0));
@@ -1343,6 +1725,13 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, jobs.guard_csv(data), "text/csv; charset=utf-8",  # a spreadsheet opens it: no formulas
                    [("Content-Disposition", f'attachment; filename="{name}.csv"')])
 
+    def outreach_runner(self):
+        runner = getattr(self.server, "outreach", None)
+        if runner is None:
+            runner = outreach.OutreachRunner(log)
+            self.server.outreach = runner
+        return runner
+
     def do_GET(self):
         if not self.guard():
             return
@@ -1350,10 +1739,24 @@ class Handler(BaseHTTPRequestHandler):
         store = self.server.store
         if path == "/api/v1/jobs":  # null when empty, as before: the docs' health check
             return self.reply(200, [jobs.public(j) for j in store.all()] or None)
+        if path == "/api/v1/outreach/status":
+            return self.reply(200, self.outreach_runner().status())
         m = JOB_PATH.match(path)
         if m:
-            if m.group(2):
+            if m.group(2) == "/download":
                 return self.download(m.group(1), query)
+            if m.group(2) == "/leads":
+                data = store.read_csv(m.group(1))
+                if data is None:
+                    return self.fail(404, "no results for this job (yet)")
+                leads = outreach.prepare_leads(data, store.outreach_history())
+                return self.reply(200, {
+                    "job_id": m.group(1),
+                    "total": len(leads),
+                    "with_email": sum(1 for l in leads if l["email"]),
+                    "with_whatsapp": sum(1 for l in leads if l["whatsapp_url"]),
+                    "leads": leads,
+                })
             job = store.get(m.group(1))
             return self.reply(200, jobs.public(job)) if job else self.fail(404, "job not found")
         if path == "/download":  # the old web UI's download link
@@ -1383,11 +1786,68 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.guard():
             return
-        if self.path.split("?")[0] != "/api/v1/jobs":
+        path = self.path.split("?")[0]
+        if path == "/api/v1/outreach/stop":
+            stopped = self.outreach_runner().stop()
+            return self.reply(200, {"stopped": stopped})
+        if path not in ("/api/v1/jobs", "/api/v1/outreach/generate", "/api/v1/outreach/send", "/api/v1/outreach/mark"):
             return self.fail(404, "not found")
         body = self.body()
         if body is _REPLIED:
             return
+        if path == "/api/v1/outreach/mark":
+            if not isinstance(body, dict):
+                return self.fail(422, "JSON object expected")
+            self.server.store.log_outreach(
+                body.get("channel") or "whatsapp",
+                body.get("recipient") or "",
+                body.get("job_id") or "",
+                body.get("title") or "",
+                "opened",
+            )
+            return self.reply(200, {"ok": True})
+        if path == "/api/v1/outreach/generate":
+            if not isinstance(body, dict):
+                return self.fail(422, "JSON object expected")
+            jid = body.get("job_id") or ""
+            data = self.server.store.read_csv(jid) if JOB_ID.match(jid) else None
+            if data is None:
+                return self.fail(404, "no results for this job (yet)")
+            leads = outreach.prepare_leads(data, self.server.store.outreach_history())
+            try:
+                res = outreach.generate_messages(
+                    leads,
+                    provider=body.get("provider") or "template",
+                    offer=body.get("offer") or "",
+                    template=body.get("template") or "",
+                    subject_template=body.get("subject_template") or "",
+                    language=body.get("language") or "ar",
+                    api_key=body.get("api_key") or "",
+                    model=body.get("model") or "",
+                    base_url=body.get("base_url") or "",
+                )
+            except ValueError as e:
+                return self.fail(422, str(e))
+            return self.reply(200, res)
+        if path == "/api/v1/outreach/send":
+            if not isinstance(body, dict):
+                return self.fail(422, "JSON object expected")
+            try:
+                st = self.outreach_runner().start(
+                    self.server.store,
+                    body.get("job_id") or "",
+                    body.get("items"),
+                    body.get("sender_email") or "",
+                    body.get("app_password") or "",
+                    delay_sec=body.get("delay_sec", 15),
+                    max_count=body.get("max_count", 25),
+                    skip_sent=body.get("skip_sent", True),
+                )
+            except ValueError as e:
+                return self.fail(422, str(e))
+            except RuntimeError as e:
+                return self.fail(409, str(e))
+            return self.reply(202, st)
         try:
             name, data = jobs.validate(body)
         except ValueError as e:
@@ -1463,11 +1923,12 @@ def in_container():
     return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
 
 
-def make_servers(port, store, worker, api_key="", host="127.0.0.1"):
+def make_servers(port, store, worker, api_key="", host="127.0.0.1", outreach_runner=None):
     """The server on host:port. On 127.0.0.1 also one on [::1]:port when this machine has IPv6
     loopback (Windows tries ::1 first for "localhost" and waits ~2 s before falling back)."""
     if port and port_taken(port):
         raise OSError(f"something already listens on port {port}")
+    runner = outreach_runner or outreach.OutreachRunner(log)
     servers = [Server((host, port), Handler)]
     if host == "127.0.0.1":
         try:
@@ -1475,7 +1936,7 @@ def make_servers(port, store, worker, api_key="", host="127.0.0.1"):
         except OSError:
             pass
     for s in servers:
-        s.store, s.worker, s.api_key = store, worker, api_key
+        s.store, s.worker, s.api_key, s.outreach = store, worker, api_key, runner
     return servers
 
 
@@ -1507,8 +1968,9 @@ def main():
     store = jobs.Store(a.data)
     headless = env["SCRAPER_HEADLESS"].strip().lower() not in ("0", "false", "no", "off")
     worker = jobs.Worker(store, log, headless=headless)
+    outreach_runner = outreach.OutreachRunner(log)
     try:
-        servers = make_servers(port, store, worker, env["SCRAPER_API_KEY"], a.host)
+        servers = make_servers(port, store, worker, env["SCRAPER_API_KEY"], a.host, outreach_runner=outreach_runner)
     except OSError as e:
         sys.exit(f"✗ Cannot listen on {a.host}:{port}: {e}")
     # Only now: an engine that cannot bind (another one runs on this data) must not touch its jobs.
@@ -1548,6 +2010,7 @@ def main():
         log(f"engine crashed: {type(e).__name__}: {e}")
         code = 1
     finally:
+        outreach_runner.shutdown(wait=2)
         worker.shutdown(wait=8)  # the job in progress saves its place and resumes on the next start
         log("engine stopped")
         # Website-pass threads may still be inside a fetch (up to SITE_HARD s each); the interpreter

@@ -5,18 +5,22 @@ Standard library only. Never writes API keys or App Passwords to disk or logs.
 from email.message import EmailMessage
 import json
 import os
+import random
 import re
 import smtplib
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 try:
-    import jobs
+    import browser, jobs
+    from cdp import CDPError, Page
 except ImportError:
-    from . import jobs
+    from . import browser, jobs
+    from .cdp import CDPError, Page
 
 EMAIL_RE = re.compile(r"^[^@\s<>\"';]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 HOSTNAME_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
@@ -177,8 +181,11 @@ def render_template(offer, lead, template="", subject_template="", language="ar"
         "website": website,
         "phone": lead.get("phone") or "",
         "hook": hook,
-        "offer": offer_line,
     }
+    def _sub_base(text):
+        return re.sub(r"\{([a-z_]+)\}", lambda m: tokens.get(m.group(1), m.group(0)), text)
+
+    tokens["offer"] = _sub_base(offer_line)
 
     def _sub(text):
         return re.sub(r"\{([a-z_]+)\}", lambda m: tokens.get(m.group(1), m.group(0)), text)
@@ -561,3 +568,325 @@ class OutreachRunner:
     def shutdown(self, wait=3):
         self.stop_event.set()
         self.wait(timeout=wait)
+
+
+MAX_WA_BATCH = 50
+
+
+def _wa_digits(item):
+    """Extract numeric phone digits for web.whatsapp.com/send?phone=..."""
+    wa = (item.get("whatsapp_url") or "").strip()
+    if wa.startswith("https://wa.me/"):
+        digits = re.sub(r"\D", "", wa.split("https://wa.me/", 1)[1].split("?", 1)[0])
+        if 8 <= len(digits) <= 15:
+            return digits
+    url = jobs._whatsapp_url(item.get("phone") or "")
+    if url.startswith("https://wa.me/"):
+        return url.split("https://wa.me/", 1)[1]
+    return ""
+
+
+class WhatsAppAuthError(RuntimeError):
+    pass
+
+
+class WhatsAppRunner:
+    """Persistent Chrome profile + paced WhatsApp Web automation with jitter, limits, and safe stop."""
+
+    def __init__(self, log=print, profile=None, browser_factory=None):
+        self.log = log
+        self.profile = profile or os.path.join(browser.HOME, "wa-profile")
+        self.browser_factory = browser_factory
+        self.lock = threading.Lock()
+        self.browser_lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.browser = None
+        self.page = None
+        self.state = self._empty_state()
+
+    @staticmethod
+    def _empty_state():
+        return {
+            "running": False,
+            "total": 0,
+            "done": 0,
+            "sent": 0,
+            "failed": 0,
+            "skipped": 0,
+            "current": "",
+            "error": "",
+            "items": [],
+        }
+
+    def status(self):
+        with self.lock:
+            return {
+                **self.state,
+                "items": [dict(it) for it in self.state["items"]],
+            }
+
+    def _ensure_page(self, navigate_home=True):
+        with self.browser_lock:
+            alive = False
+            if self.browser and self.page and not self.browser.cdp.closed:
+                try:
+                    self.page.eval("1")
+                    alive = True
+                except Exception:
+                    alive = False
+            if not alive:
+                self._close_browser_locked()
+                if self.browser_factory is not None:
+                    self.browser = self.browser_factory(self.profile)
+                else:
+                    self.browser = browser.Browser(headless=False, visible=True, profile=self.profile, lang="ar")
+                self.page = Page(self.browser.cdp, "https://web.whatsapp.com" if navigate_home else "about:blank")
+            elif navigate_home:
+                cur = ""
+                try:
+                    cur = self.page.url() or ""
+                except Exception:
+                    pass
+                if "web.whatsapp.com" not in cur:
+                    self.page.navigate("https://web.whatsapp.com")
+            return self.page
+
+    def _close_browser_locked(self):
+        if self.page:
+            try:
+                self.page.close()
+            except Exception:
+                pass
+            self.page = None
+        if self.browser:
+            try:
+                self.browser.close()
+            except Exception:
+                pass
+            self.browser = None
+
+    def connect(self):
+        """Open a visible WhatsApp Web Chrome window so the user can scan QR once."""
+        page = self._ensure_page(navigate_home=True)
+        return self._inspect_page(page)
+
+    def _inspect_page(self, page):
+        try:
+            st = page.eval("""(() => {
+                if (document.querySelector('#pane-side, [data-testid="chat-list"], div[aria-label*="Chat list"], div[aria-label*="قائمة الدردشات"]'))
+                    return 'connected';
+                if (document.querySelector('canvas[aria-label], div[data-ref] canvas, [data-testid="qrcode"]'))
+                    return 'waiting_qr';
+                return 'loading';
+            })()""")
+        except Exception as e:
+            return {"open": True, "logged_in": False, "state": "error", "error": str(e)}
+        if st == "connected":
+            return {"open": True, "logged_in": True, "state": "connected", "error": ""}
+        if st == "waiting_qr":
+            return {"open": True, "logged_in": False, "state": "waiting_qr", "error": ""}
+        return {"open": True, "logged_in": False, "state": "loading", "error": ""}
+
+    def connection_status(self):
+        with self.browser_lock:
+            if not self.browser or not self.page or self.browser.cdp.closed:
+                return {"open": False, "logged_in": False, "state": "disconnected", "error": ""}
+            return self._inspect_page(self.page)
+
+    def close_browser(self):
+        with self.lock:
+            if self.state["running"]:
+                raise RuntimeError("أوقف حملة الإرسال أولاً قبل إغلاق نافذة واتساب")
+        with self.browser_lock:
+            self._close_browser_locked()
+
+    def _send_via_cdp(self, page, digits, body):
+        url = f"https://web.whatsapp.com/send?phone={digits}&text={urllib.parse.quote(body)}"
+        page.navigate(url, timeout=45)
+        outcome = page.wait_for("""(() => {
+            const btn = document.querySelector(
+                'button[data-testid="compose-btn-send"], button[aria-label="Send"], button[aria-label="إرسال"], span[data-icon="send"], span[data-icon="wds-ic-send-filled"]'
+            );
+            if (btn) {
+                const target = btn.closest('button') || btn;
+                if (!target.disabled) return 'send_ready';
+            }
+            const pop = document.querySelector('[data-testid="popup-contents"], [role="dialog"]');
+            if (pop) {
+                const txt = (pop.innerText || '').toLowerCase();
+                if (txt.includes('invalid') || txt.includes('not on whatsapp') || txt.includes('غير صالح') || txt.includes('غير مسجل'))
+                    return 'invalid';
+            }
+            if (document.querySelector('canvas[aria-label], div[data-ref] canvas, [data-testid="qrcode"]'))
+                return 'qr';
+            return '';
+        })()""", timeout=35, every=0.5)
+
+        if outcome == "qr":
+            raise WhatsAppAuthError("انتهت جلسة واتساب أو لم يتم مسح رمز QR بعد")
+        if outcome == "invalid":
+            try:
+                page.eval("""(() => {
+                    const ok = document.querySelector('[data-testid="popup-controls-ok"], [role="dialog"] button');
+                    if (ok) ok.click();
+                })()""")
+            except Exception:
+                pass
+            raise ValueError("الرقم غير مسجل على واتساب")
+        if outcome != "send_ready":
+            raise RuntimeError("لم يظهر زر الإرسال في واتساب (انتهت المهلة)")
+
+        clicked = page.eval("""(() => {
+            const btn = document.querySelector(
+                'button[data-testid="compose-btn-send"], button[aria-label="Send"], button[aria-label="إرسال"], span[data-icon="send"], span[data-icon="wds-ic-send-filled"]'
+            );
+            const target = btn ? (btn.closest('button') || btn) : null;
+            if (!target) return false;
+            target.click();
+            return true;
+        })()""")
+        if not clicked:
+            raise RuntimeError("تعذر الضغط على زر الإرسال")
+        time.sleep(2.5)
+
+    def stop(self):
+        self.stop_event.set()
+        with self.lock:
+            return bool(self.state["running"])
+
+    def start(self, store, job_id, items, delay_sec=45, max_count=20, skip_sent=True, sender_fn=None):
+        if not isinstance(items, list) or not items:
+            raise ValueError("لم يتم تحديد أي عملاء لإرسال رسائل واتساب")
+        try:
+            delay = max(0.0, min(float(delay_sec), 600.0))
+        except (TypeError, ValueError) as e:
+            raise ValueError("الفاصل الزمني غير صالح") from e
+        try:
+            cap = max(1, min(int(max_count), MAX_WA_BATCH))
+        except (TypeError, ValueError) as e:
+            raise ValueError("الحد الأقصى للرسائل غير صالح") from e
+
+        prepared = []
+        for it in items[:cap]:
+            if not isinstance(it, dict):
+                continue
+            digits = _wa_digits(it)
+            body = str(it.get("body") or "").strip()
+            if not digits or not body:
+                continue
+            wa_url = f"https://wa.me/{digits}"
+            prepared.append({
+                "index": it.get("index", 0),
+                "digits": digits,
+                "wa_url": wa_url,
+                "title": clean_header(it.get("title"))[:160] or wa_url,
+                "body": body,
+            })
+        if not prepared:
+            raise ValueError("لا توجد أرقام واتساب صالحة ونصوص رسائل جاهزة بين العملاء المحددين")
+
+        with self.lock:
+            if self.state["running"]:
+                raise RuntimeError("توجد حملة إرسال واتساب قيد التشغيل حالياً")
+            self.stop_event.clear()
+            self.state = {
+                "running": True,
+                "total": len(prepared),
+                "done": 0,
+                "sent": 0,
+                "failed": 0,
+                "skipped": 0,
+                "current": prepared[0]["title"],
+                "error": "",
+                "items": [],
+            }
+            self.thread = threading.Thread(
+                target=self._run,
+                args=(store, job_id, prepared, delay, bool(skip_sent), sender_fn),
+                daemon=True,
+            )
+            self.thread.start()
+        return self.status()
+
+    def _run(self, store, job_id, prepared, delay, skip_sent, sender_fn):
+        history = store.outreach_history() if skip_sent else {}
+        seen_batch = set()
+        page = None
+        try:
+            if sender_fn is None:
+                page = self._ensure_page(navigate_home=True)
+            for pos, it in enumerate(prepared):
+                if self.stop_event.is_set():
+                    break
+                rec = it["wa_url"].lower()
+                with self.lock:
+                    self.state["current"] = it["title"]
+
+                if rec in seen_batch or (skip_sent and ("whatsapp", rec) in history):
+                    with self.lock:
+                        self.state["done"] += 1
+                        self.state["skipped"] += 1
+                        self.state["items"].append({
+                            "index": it["index"], "recipient": it["wa_url"], "title": it["title"],
+                            "status": "skipped", "error": "تمت مراسلته مسبقاً",
+                        })
+                    continue
+
+                seen_batch.add(rec)
+                try:
+                    if sender_fn is not None:
+                        sender_fn(it["digits"], it["body"])
+                    else:
+                        self._send_via_cdp(page, it["digits"], it["body"])
+                    store.log_outreach("whatsapp", rec, job_id, it["title"], "sent")
+                    with self.lock:
+                        self.state["done"] += 1
+                        self.state["sent"] += 1
+                        self.state["items"].append({
+                            "index": it["index"], "recipient": it["wa_url"], "title": it["title"],
+                            "status": "sent", "error": "",
+                        })
+                except WhatsAppAuthError as e:
+                    err = clean_header(str(e))[:180]
+                    with self.lock:
+                        self.state["done"] += 1
+                        self.state["failed"] += 1
+                        self.state["error"] = err
+                        self.state["items"].append({
+                            "index": it["index"], "recipient": it["wa_url"], "title": it["title"],
+                            "status": "failed", "error": err,
+                        })
+                    break
+                except Exception as e:
+                    err = clean_header(f"{e}")[:180]
+                    with self.lock:
+                        self.state["done"] += 1
+                        self.state["failed"] += 1
+                        self.state["error"] = err
+                        self.state["items"].append({
+                            "index": it["index"], "recipient": it["wa_url"], "title": it["title"],
+                            "status": "failed", "error": err,
+                        })
+
+                if delay > 0 and pos + 1 < len(prepared) and not self.stop_event.is_set():
+                    jitter = random.uniform(2.0, 12.0)
+                    self.stop_event.wait(delay + jitter)
+        except Exception as e:
+            with self.lock:
+                self.state["error"] = clean_header(str(e))[:180]
+        finally:
+            with self.lock:
+                self.state["running"] = False
+                self.state["current"] = ""
+
+    def wait(self, timeout=5):
+        t = self.thread
+        if t and t.is_alive():
+            t.join(timeout=timeout)
+
+    def shutdown(self, wait=3):
+        self.stop_event.set()
+        self.wait(timeout=wait)
+        with self.browser_lock:
+            self._close_browser_locked()

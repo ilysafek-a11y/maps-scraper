@@ -253,13 +253,14 @@ class Browser:
     """A Chrome whose DevTools socket is on 127.0.0.1; `cdp` is the browser-level CDP. Headless by
     default; headless=False runs it as a normal window off-screen."""
 
-    def __init__(self, path=None, headless=True, profile=None, lang="en-US", timeout=30):
+    def __init__(self, path=None, headless=True, profile=None, lang="en-US", timeout=30, visible=False):
         self.path = path or find_chrome()
         if not self.path:
             raise BrowserError(f"No Chrome, Chromium, Edge or Brave found. Run `{PY} scripts/engine.py start`, "
                                "which downloads one, or install Google Chrome.")
         self._own_profile = profile is None
         self.profile = profile or tempfile.mkdtemp(prefix="gmskit-chrome-")
+        os.makedirs(self.profile, exist_ok=True)
         args = [self.path, "--remote-debugging-port=0", f"--user-data-dir={self.profile}",
                 "--no-first-run", "--no-default-browser-check", "--disable-extensions",
                 "--disable-background-networking", "--disable-sync", "--mute-audio",
@@ -269,7 +270,7 @@ class Browser:
                 f"--lang={lang}", "--disable-dev-shm-usage"]
         if headless and not always_headless(self.path):  # the shell is always headless
             args.append("--headless=new")
-        elif not headless:
+        elif not headless and not visible:
             args.append("--window-position=-3000,-3000")  # a real window, kept out of sight
         if platform.system() == "Linux" and hasattr(os, "geteuid") and os.geteuid() == 0:
             args.append("--no-sandbox")  # Chrome refuses to run as root with its sandbox (containers)

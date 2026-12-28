@@ -1536,9 +1536,32 @@ class Outreach(Server):
         code, stop_body, _ = self.call("POST", "/api/v1/outreach/stop", {})
         self.assertEqual((code, json.loads(stop_body)), (200, {"stopped": False}))
 
-        # UI assertions for Outreach section
+        # WhatsAppRunner paced sender + duplicate skipping + HTTP status/validation
+        wa_sent = []
+        wa = outreach.WhatsAppRunner()
+        wa.start(self.store, jid, [
+            {"index": 0, "whatsapp_url": "https://wa.me/213540112233", "title": "Atlas Dental", "body": "مرحبا"},
+            {"index": 1, "phone": "0661 22 33 44", "title": "Beauty Clinic", "body": "عرض جديد"},
+        ], delay_sec=0, skip_sent=True, sender_fn=lambda dg, txt: wa_sent.append((dg, txt)))
+        wa.wait(timeout=2)
+        wst = wa.status()
+        # Atlas Dental was already marked via /outreach/mark above, so it is skipped; Beauty Clinic is sent!
+        self.assertEqual((wst["running"], wst["sent"], wst["skipped"], wst["failed"]), (False, 1, 1, 0))
+        self.assertEqual(wa_sent, [("213661223344", "عرض جديد")])
+
+        code, wst_body, _ = self.call("GET", "/api/v1/outreach/whatsapp/status")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(wst_body)["connection"]["state"], "disconnected")
+        code, _, _ = self.call("POST", "/api/v1/outreach/whatsapp/send", {"job_id": jid, "items": []})
+        self.assertEqual(code, 422)
+        code, wstop, _ = self.call("POST", "/api/v1/outreach/whatsapp/stop", {})
+        self.assertEqual((code, json.loads(wstop)), (200, {"stopped": False}))
+
+        # UI assertions for Outreach & WhatsApp auto-sender section
         ui = self.call("GET", "/")[1].decode()
-        for el in ('id="outreach-card"', 'id="or-provider"', 'id="or-gen"', 'id="or-send"', "تواصل AI"):
+        for el in ('id="outreach-card"', 'id="or-provider"', 'id="or-gen"', 'id="or-send"',
+                   'id="or-wa-conn"', 'id="or-wa-send"', 'id="or-sel-wa"', "تواصل AI",
+                   "l.whatsapp_url || l.email"):
             self.assertIn(el, ui)
 
     def test_data(self):

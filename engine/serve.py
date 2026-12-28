@@ -970,6 +970,7 @@ progress::-webkit-progress-value {{ background: linear-gradient(90deg, var(--go)
 }}
 .btn-wa:hover {{ filter: brightness(1.08); }}
 .mini-meta {{ font-size: .78rem; color: var(--soft); margin-top: 4px; direction: auto; }}
+.mini-meta.ltr-num {{ direction: ltr; unicode-bidi: isolate; text-align: start; }}
 .mini-badge {{
   display: inline-block;
   margin-top: 4px;
@@ -983,8 +984,13 @@ progress::-webkit-progress-value {{ background: linear-gradient(90deg, var(--go)
 }}
 .mini-badge.ok {{ color: var(--go); border-color: color-mix(in srgb, var(--go) 35%, transparent); }}
 .mini-badge.bad {{ color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }}
-.gmail-box {{
+.send-grid {{
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   margin-top: 16px;
+}}
+.gmail-box {{
   padding: 16px;
   border-radius: 14px;
   background: color-mix(in srgb, var(--sheet-2) 65%, var(--sheet));
@@ -1186,7 +1192,9 @@ progress::-webkit-progress-value {{ background: linear-gradient(90deg, var(--go)
     <button type="button" class="filter-btn" data-orfilter="whatsapp">لديهم واتساب</button>
     <button type="button" class="filter-btn" data-orfilter="email">لديهم بريد إلكتروني</button>
     <button type="button" class="filter-btn" data-orfilter="nosite">بدون موقع إلكتروني</button>
-    <label class="chip"><input type="checkbox" id="or-sel-all" checked> تحديد الكل للإرسال البريدي</label>
+    <label class="chip"><input type="checkbox" id="or-sel-all" checked> تحديد الكل (المعروض)</label>
+    <span class="stat-pill"><b id="or-sel-wa">0</b> واتساب محدد</span>
+    <span class="stat-pill"><b id="or-sel-em">0</b> بريد محدد</span>
   </div>
   <div class="scroll">
     <table>
@@ -1194,35 +1202,65 @@ progress::-webkit-progress-value {{ background: linear-gradient(90deg, var(--go)
       <tbody id="or-leads"></tbody>
     </table>
   </div>
-  <div class="gmail-box">
-    <h3>إرسال تلقائي متدرج عبر Gmail (بضوابط حماية الحساب)</h3>
-    <div class="outreach-grid">
-      <div class="outreach-field">
-        <label for="or-gmail">بريد Gmail المرسل</label>
-        <input id="or-gmail" class="ltr-input" type="email" autocomplete="off" placeholder="example@gmail.com">
+  <div class="send-grid">
+    <div class="gmail-box">
+      <h3>إرسال تلقائي متدرج عبر واتساب (WhatsApp Web)</h3>
+      <div class="outreach-actions" style="margin-top:0;margin-bottom:10px;">
+        <button type="button" id="or-wa-conn">ربط WhatsApp Web (فتح نافذة QR)</button>
+        <button type="button" id="or-wa-close" hidden>إغلاق نافذة واتساب</button>
+        <span class="mini-badge" id="or-wa-state">غير متصل</span>
       </div>
-      <div class="outreach-field">
-        <label for="or-pass">كلمة مرور التطبيقات (App Password)</label>
-        <input id="or-pass" class="ltr-input" type="password" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx">
+      <div class="outreach-grid">
+        <div class="outreach-field">
+          <label for="or-wa-delay">الفاصل بين الرسائل (ثوانٍ)</label>
+          <input id="or-wa-delay" type="number" min="25" max="600" value="45">
+        </div>
+        <div class="outreach-field">
+          <label for="or-wa-limit">الحد الأقصى للجلسة</label>
+          <input id="or-wa-limit" type="number" min="1" max="50" value="20">
+        </div>
       </div>
-      <div class="outreach-field">
-        <label for="or-delay">الفاصل بين الرسائل (ثوانٍ)</label>
-        <input id="or-delay" type="number" min="5" max="300" value="15">
+      <label class="chip"><input type="checkbox" id="or-wa-skip" checked> تخطي من تمت مراسلته مسبقاً (حماية من الحظر)</label>
+      <div class="outreach-actions">
+        <button type="button" class="primary" id="or-wa-send">بدء الإرسال التلقائي عبر واتساب</button>
+        <button type="button" class="btn-del" id="or-wa-stop" hidden>إيقاف الإرسال</button>
+        <p id="or-wa-msg" role="status" aria-live="polite"></p>
       </div>
-      <div class="outreach-field">
-        <label for="or-limit">الحد الأقصى للحملة</label>
-        <input id="or-limit" type="number" min="1" max="100" value="25">
+      <div class="prog-wrap" id="or-wa-prog-wrap" hidden>
+        <progress id="or-wa-prog" max="100" value="0"></progress>
+        <span class="pct" id="or-wa-pct">0%</span>
       </div>
     </div>
-    <label class="chip"><input type="checkbox" id="or-skip-sent" checked> تخطي العملاء الذين تمت مراسلتهم مسبقاً (منع التكرار)</label>
-    <div class="outreach-actions">
-      <button type="button" class="primary" id="or-send">بدء الإرسال التلقائي عبر Gmail</button>
-      <button type="button" class="btn-del" id="or-stop" hidden>إيقاف الإرسال</button>
-      <p id="or-send-msg" role="status" aria-live="polite"></p>
-    </div>
-    <div class="prog-wrap" id="or-prog-wrap" hidden>
-      <progress id="or-prog" max="100" value="0"></progress>
-      <span class="pct" id="or-pct">0%</span>
+    <div class="gmail-box">
+      <h3>إرسال تلقائي متدرج عبر Gmail (بضوابط حماية الحساب)</h3>
+      <div class="outreach-grid">
+        <div class="outreach-field">
+          <label for="or-gmail">بريد Gmail المرسل</label>
+          <input id="or-gmail" class="ltr-input" type="email" autocomplete="off" placeholder="example@gmail.com">
+        </div>
+        <div class="outreach-field">
+          <label for="or-pass">كلمة مرور التطبيقات (App Password)</label>
+          <input id="or-pass" class="ltr-input" type="password" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx">
+        </div>
+        <div class="outreach-field">
+          <label for="or-delay">الفاصل بين الرسائل (ثوانٍ)</label>
+          <input id="or-delay" type="number" min="5" max="300" value="15">
+        </div>
+        <div class="outreach-field">
+          <label for="or-limit">الحد الأقصى للحملة</label>
+          <input id="or-limit" type="number" min="1" max="100" value="25">
+        </div>
+      </div>
+      <label class="chip"><input type="checkbox" id="or-skip-sent" checked> تخطي العملاء الذين تمت مراسلتهم مسبقاً (منع التكرار)</label>
+      <div class="outreach-actions">
+        <button type="button" class="primary" id="or-send">بدء الإرسال التلقائي عبر Gmail</button>
+        <button type="button" class="btn-del" id="or-stop" hidden>إيقاف الإرسال</button>
+        <p id="or-send-msg" role="status" aria-live="polite"></p>
+      </div>
+      <div class="prog-wrap" id="or-prog-wrap" hidden>
+        <progress id="or-prog" max="100" value="0"></progress>
+        <span class="pct" id="or-pct">0%</span>
+      </div>
     </div>
   </div>
 </section>
@@ -1426,9 +1464,15 @@ $('f').addEventListener('submit', async ev => {{
   finally {{ go.disabled = false; gl.textContent = 'بدء الاستخراج'; load(); }}
 }});
 load(); setInterval(load, 3000);
-let orJob = null, orLeads = [], orFilter = 'all', orPoll = 0;
+let orJob = null, orLeads = [], orFilter = 'all', orPoll = 0, waPoll = 0;
 const OR_DEFAULTS = {{template: '', gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', ollama: 'llama3.2'}};
 function sayOr(id, text, kind) {{ const el = $(id); el.textContent = text; el.className = kind || ''; }}
+function updateSelCounts() {{
+  $('or-sel-wa').textContent = orLeads.filter(l => l.selected && l.whatsapp_url).length;
+  $('or-sel-em').textContent = orLeads.filter(l => l.selected && l.email).length;
+  const vis = visibleOrLeads().filter(l => l.whatsapp_url || l.email);
+  $('or-sel-all').checked = vis.length > 0 && vis.every(l => l.selected);
+}}
 function updateProviderUI() {{
   const p = $('or-provider').value;
   $('or-key-wrap').hidden = (p === 'template' || p === 'ollama');
@@ -1447,7 +1491,7 @@ document.querySelectorAll('[data-orfilter]').forEach(btn => {{
 }});
 $('or-sel-all').addEventListener('change', () => {{
   const checked = $('or-sel-all').checked;
-  for (const l of visibleOrLeads()) if (l.email) l.selected = checked;
+  for (const l of visibleOrLeads()) if (l.whatsapp_url || l.email) l.selected = checked;
   renderOutreach();
 }});
 function visibleOrLeads() {{
@@ -1463,6 +1507,7 @@ function waHref(lead) {{
   return lead.whatsapp_url + '?text=' + encodeURIComponent(lead.body || '');
 }}
 function renderOutreach() {{
+  updateSelCounts();
   const tb = $('or-leads'); tb.replaceChildren();
   const rows = visibleOrLeads();
   if (!rows.length) {{
@@ -1473,8 +1518,9 @@ function renderOutreach() {{
   for (const l of rows) {{
     const tr = document.createElement('tr');
     const tdSel = document.createElement('td');
-    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.disabled = !l.email; cb.checked = !!(l.email && l.selected);
-    cb.addEventListener('change', () => {{ l.selected = cb.checked; }});
+    const canPick = !!(l.whatsapp_url || l.email);
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.disabled = !canPick; cb.checked = !!(canPick && l.selected);
+    cb.addEventListener('change', () => {{ l.selected = cb.checked; updateSelCounts(); }});
     tdSel.appendChild(cb); tr.appendChild(tdSel);
 
     const tdBiz = document.createElement('td');
@@ -1487,8 +1533,8 @@ function renderOutreach() {{
     tr.appendChild(tdBiz);
 
     const tdCon = document.createElement('td');
-    if (l.phone) {{ const p = document.createElement('div'); p.className = 'mini-meta'; p.textContent = l.phone; tdCon.appendChild(p); }}
-    if (l.email) {{ const e = document.createElement('div'); e.className = 'mini-meta'; e.textContent = l.email; tdCon.appendChild(e); }}
+    if (l.phone) {{ const p = document.createElement('div'); p.className = 'mini-meta ltr-num'; p.textContent = l.phone; tdCon.appendChild(p); }}
+    if (l.email) {{ const e = document.createElement('div'); e.className = 'mini-meta ltr-num'; e.textContent = l.email; tdCon.appendChild(e); }}
     if (!l.phone && !l.email) {{ const n = document.createElement('span'); n.className = 'mini-meta'; n.textContent = 'لا توجد بيانات تواصل'; tdCon.appendChild(n); }}
     tr.appendChild(tdCon);
 
@@ -1528,13 +1574,14 @@ async function openOutreach(j) {{
     const d = await r.json();
     if (!r.ok) return say(d.message || 'تعذر تحميل العملاء.', 'bad');
     orJob = j;
-    orLeads = (d.leads || []).map(l => ({{...l, selected: !!l.email, subject: '', body: '', liveStatus: '', liveError: ''}}));
+    orLeads = (d.leads || []).map(l => ({{...l, selected: !!(l.whatsapp_url || l.email), subject: '', body: '', liveStatus: '', liveError: ''}}));
     $('or-sub').textContent = 'المهمة: ' + j.Name;
     $('or-total').textContent = d.total || orLeads.length;
     $('or-wa-cnt').textContent = d.with_whatsapp || 0;
     $('or-em-cnt').textContent = d.with_email || 0;
     $('outreach-card').hidden = false;
     $('outreach-card').scrollIntoView({{behavior: 'smooth', block: 'start'}});
+    pollWaStatus();
     await generateOutreach(true);
   }} catch (e) {{ say(e.message, 'bad'); }}
 }}
@@ -1606,6 +1653,76 @@ $('or-send').addEventListener('click', async () => {{
 }});
 $('or-stop').addEventListener('click', () => {{
   api('POST', '/api/v1/outreach/stop', {{}}).then(() => pollOutreachStatus()).catch(() => {{}});
+}});
+async function pollWaStatus() {{
+  try {{
+    const r = await api('GET', '/api/v1/outreach/whatsapp/status');
+    if (!r.ok) return;
+    const d = await r.json();
+    const c = d.connection || {{}}, s = d.job || {{}};
+    const badge = $('or-wa-state');
+    badge.className = 'mini-badge ' + (c.logged_in ? 'ok' : c.state === 'error' ? 'bad' : '');
+    badge.textContent = c.logged_in ? 'متصل بـ WhatsApp Web ✓'
+      : c.state === 'waiting_qr' ? 'امسح رمز QR في نافذة واتساب...'
+      : c.state === 'loading' ? 'جاري تحميل واتساب...'
+      : c.state === 'error' ? ('خطأ: ' + (c.error || '')) : 'غير متصل';
+    $('or-wa-close').hidden = !c.open || !!s.running;
+    const byIdx = new Map((s.items || []).map(it => [it.index, it]));
+    for (const l of orLeads) {{
+      const it = byIdx.get(l.index);
+      if (it) {{ l.liveStatus = it.status; l.liveError = it.error || ''; if (it.status === 'sent') l.sent_whatsapp = true; }}
+    }}
+    const pct = s.total ? Math.round((s.done / s.total) * 100) : 0;
+    $('or-wa-prog-wrap').hidden = !s.total;
+    $('or-wa-prog').value = pct;
+    $('or-wa-pct').textContent = pct + '%';
+    $('or-wa-stop').hidden = !s.running;
+    $('or-wa-send').disabled = !!s.running;
+    if (s.total) {{
+      const summary = 'تم الإرسال: ' + s.sent + ' · متخطّى: ' + s.skipped + ' · فشل: ' + s.failed + (s.current ? (' · الحالي: ' + s.current) : '');
+      sayOr('or-wa-msg', s.error ? (summary + ' — ' + s.error) : summary, s.failed && !s.sent ? 'bad' : 'ok');
+      renderOutreach();
+    }}
+    if (!s.running && c.state !== 'waiting_qr' && c.state !== 'loading' && waPoll) {{ clearInterval(waPoll); waPoll = 0; }}
+  }} catch (e) {{}}
+}}
+$('or-wa-conn').addEventListener('click', async () => {{
+  const btn = $('or-wa-conn'); btn.disabled = true;
+  sayOr('or-wa-msg', 'جاري فتح نافذة WhatsApp Web...', '');
+  try {{
+    const r = await api('POST', '/api/v1/outreach/whatsapp/connect', {{}});
+    const d = await r.json();
+    if (!r.ok) return sayOr('or-wa-msg', d.message || 'تعذر فتح واتساب.', 'bad');
+    sayOr('or-wa-msg', d.logged_in ? 'WhatsApp Web متصل وجاهز للإرسال التلقائي.' : 'امسح رمز QR من هاتفك داخل نافذة واتساب المفتوحة، وسيتم الحفظ تلقائياً.', 'ok');
+    pollWaStatus();
+    if (!waPoll) waPoll = setInterval(pollWaStatus, 2000);
+  }} catch (e) {{ sayOr('or-wa-msg', e.message, 'bad'); }}
+  finally {{ btn.disabled = false; }}
+}});
+$('or-wa-close').addEventListener('click', () => {{
+  api('POST', '/api/v1/outreach/whatsapp/close', {{}}).then(() => pollWaStatus()).catch(() => {{}});
+}});
+$('or-wa-send').addEventListener('click', async () => {{
+  if (!orJob) return;
+  const items = orLeads.filter(l => l.selected && l.whatsapp_url && (l.body || '').trim()).map(l => ({{
+    index: l.index, whatsapp_url: l.whatsapp_url, phone: l.phone, title: l.title, body: l.body
+  }}));
+  if (!items.length) return sayOr('or-wa-msg', 'حدّد عميلاً واحداً على الأقل لديه واتساب ورسالة جاهزة من عمود (تحديد).', 'bad');
+  try {{
+    const r = await api('POST', '/api/v1/outreach/whatsapp/send', {{
+      job_id: orJob.ID, delay_sec: Math.max(25, +$('or-wa-delay').value || 45),
+      max_count: +$('or-wa-limit').value || 20, skip_sent: $('or-wa-skip').checked, items
+    }});
+    const d = await r.json();
+    if (!r.ok) return sayOr('or-wa-msg', d.message || 'تعذر بدء الإرسال عبر واتساب.', 'bad');
+    sayOr('or-wa-msg', 'بدأ الإرسال التلقائي المتدرج عبر واتساب...', 'ok');
+    if (waPoll) clearInterval(waPoll);
+    pollWaStatus();
+    waPoll = setInterval(pollWaStatus, 1500);
+  }} catch (e) {{ sayOr('or-wa-msg', e.message, 'bad'); }}
+}});
+$('or-wa-stop').addEventListener('click', () => {{
+  api('POST', '/api/v1/outreach/whatsapp/stop', {{}}).then(() => pollWaStatus()).catch(() => {{}});
 }});
 (function () {{  // update notice: GitHub's latest release once a day, shown only when it is newer than this copy
   const key = 'gmskit-update', day = 86400000, mine = '{version}';
@@ -1732,6 +1849,13 @@ class Handler(BaseHTTPRequestHandler):
             self.server.outreach = runner
         return runner
 
+    def wa_runner(self):
+        runner = getattr(self.server, "wa_outreach", None)
+        if runner is None:
+            runner = outreach.WhatsAppRunner(log)
+            self.server.wa_outreach = runner
+        return runner
+
     def do_GET(self):
         if not self.guard():
             return
@@ -1741,6 +1865,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, [jobs.public(j) for j in store.all()] or None)
         if path == "/api/v1/outreach/status":
             return self.reply(200, self.outreach_runner().status())
+        if path == "/api/v1/outreach/whatsapp/status":
+            wa = self.wa_runner()
+            return self.reply(200, {"connection": wa.connection_status(), "job": wa.status()})
         m = JOB_PATH.match(path)
         if m:
             if m.group(2) == "/download":
@@ -1790,11 +1917,43 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/outreach/stop":
             stopped = self.outreach_runner().stop()
             return self.reply(200, {"stopped": stopped})
-        if path not in ("/api/v1/jobs", "/api/v1/outreach/generate", "/api/v1/outreach/send", "/api/v1/outreach/mark"):
+        if path == "/api/v1/outreach/whatsapp/stop":
+            stopped = self.wa_runner().stop()
+            return self.reply(200, {"stopped": stopped})
+        if path == "/api/v1/outreach/whatsapp/connect":
+            try:
+                return self.reply(200, self.wa_runner().connect())
+            except Exception as e:
+                return self.fail(500, f"تعذر فتح نافذة WhatsApp Web: {e}")
+        if path == "/api/v1/outreach/whatsapp/close":
+            try:
+                self.wa_runner().close_browser()
+                return self.reply(200, {"closed": True})
+            except RuntimeError as e:
+                return self.fail(409, str(e))
+        if path not in ("/api/v1/jobs", "/api/v1/outreach/generate", "/api/v1/outreach/send",
+                        "/api/v1/outreach/mark", "/api/v1/outreach/whatsapp/send"):
             return self.fail(404, "not found")
         body = self.body()
         if body is _REPLIED:
             return
+        if path == "/api/v1/outreach/whatsapp/send":
+            if not isinstance(body, dict):
+                return self.fail(422, "JSON object expected")
+            try:
+                st = self.wa_runner().start(
+                    self.server.store,
+                    body.get("job_id") or "",
+                    body.get("items"),
+                    delay_sec=body.get("delay_sec", 45),
+                    max_count=body.get("max_count", 20),
+                    skip_sent=body.get("skip_sent", True),
+                )
+            except ValueError as e:
+                return self.fail(422, str(e))
+            except RuntimeError as e:
+                return self.fail(409, str(e))
+            return self.reply(202, st)
         if path == "/api/v1/outreach/mark":
             if not isinstance(body, dict):
                 return self.fail(422, "JSON object expected")
@@ -1923,12 +2082,13 @@ def in_container():
     return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
 
 
-def make_servers(port, store, worker, api_key="", host="127.0.0.1", outreach_runner=None):
+def make_servers(port, store, worker, api_key="", host="127.0.0.1", outreach_runner=None, wa_runner=None):
     """The server on host:port. On 127.0.0.1 also one on [::1]:port when this machine has IPv6
     loopback (Windows tries ::1 first for "localhost" and waits ~2 s before falling back)."""
     if port and port_taken(port):
         raise OSError(f"something already listens on port {port}")
     runner = outreach_runner or outreach.OutreachRunner(log)
+    wa = wa_runner or outreach.WhatsAppRunner(log)
     servers = [Server((host, port), Handler)]
     if host == "127.0.0.1":
         try:
@@ -1936,7 +2096,7 @@ def make_servers(port, store, worker, api_key="", host="127.0.0.1", outreach_run
         except OSError:
             pass
     for s in servers:
-        s.store, s.worker, s.api_key, s.outreach = store, worker, api_key, runner
+        s.store, s.worker, s.api_key, s.outreach, s.wa_outreach = store, worker, api_key, runner, wa
     return servers
 
 
@@ -1969,8 +2129,10 @@ def main():
     headless = env["SCRAPER_HEADLESS"].strip().lower() not in ("0", "false", "no", "off")
     worker = jobs.Worker(store, log, headless=headless)
     outreach_runner = outreach.OutreachRunner(log)
+    wa_runner = outreach.WhatsAppRunner(log)
     try:
-        servers = make_servers(port, store, worker, env["SCRAPER_API_KEY"], a.host, outreach_runner=outreach_runner)
+        servers = make_servers(port, store, worker, env["SCRAPER_API_KEY"], a.host,
+                               outreach_runner=outreach_runner, wa_runner=wa_runner)
     except OSError as e:
         sys.exit(f"✗ Cannot listen on {a.host}:{port}: {e}")
     # Only now: an engine that cannot bind (another one runs on this data) must not touch its jobs.
@@ -2010,6 +2172,7 @@ def main():
         log(f"engine crashed: {type(e).__name__}: {e}")
         code = 1
     finally:
+        wa_runner.shutdown(wait=2)
         outreach_runner.shutdown(wait=2)
         worker.shutdown(wait=8)  # the job in progress saves its place and resumes on the next start
         log("engine stopped")

@@ -2,13 +2,17 @@
 
 Standard library only. Never writes API keys or App Passwords to disk or logs.
 """
+import base64
 from email.message import EmailMessage
 import json
+import mimetypes
 import os
 import random
 import re
+import shutil
 import smtplib
 import ssl
+import tempfile
 import threading
 import time
 import urllib.error
@@ -25,6 +29,16 @@ except ImportError:
 EMAIL_RE = re.compile(r"^[^@\s<>\"';]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 HOSTNAME_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 MAX_BATCH_SEND = 100
+MAX_ATTACHMENTS = 5
+MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+MAX_TOTAL_ATTACHMENT_BYTES = 18 * 1024 * 1024
+ALLOWED_IMAGE_MIMES = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
 AI_CHUNK_SIZE = 10
 
 PROVIDERS = {
@@ -361,9 +375,63 @@ def generate_messages(leads, provider="template", offer="", template="", subject
     return {"messages": messages, "warnings": warnings}
 
 
+def prepare_attachments(raw_list):
+    """Validate and decode up to 5 uploaded image attachments (data URLs or base64)."""
+    if not raw_list:
+        return []
+    if not isinstance(raw_list, list):
+        raise ValueError("قائمة الصور المرفقة غير صالحة")
+    if len(raw_list) > MAX_ATTACHMENTS:
+        raise ValueError(f"الحد الأقصى للصور المرفقة هو {MAX_ATTACHMENTS} صور")
+
+    out = []
+    total = 0
+    for idx, item in enumerate(raw_list, 1):
+        if not isinstance(item, dict):
+            raise ValueError("بيانات الصورة المرفقة غير صالحة")
+        data_str = str(item.get("data_b64") or item.get("data") or "").strip()
+        if not data_str:
+            continue
+        mime = str(item.get("mime") or "").strip().lower()
+        if mime and mime not in ALLOWED_IMAGE_MIMES:
+            raise ValueError("يُسمح فقط بإرفاق صور بصيغة PNG أو JPG أو WEBP أو GIF")
+        if data_str.startswith("data:"):
+            head, _, b64 = data_str.partition(",")
+            m = re.match(r"^data:([^;]+);base64$", head, re.I)
+            if not m or not b64:
+                raise ValueError("صيغة data URL للصورة غير صالحة")
+            mime = m.group(1).strip().lower()
+            data_str = b64
+        if not mime:
+            guess, _ = mimetypes.guess_type(str(item.get("name") or ""))
+            mime = (guess or "").lower()
+        if mime not in ALLOWED_IMAGE_MIMES:
+            raise ValueError("يُسمح فقط بإرفاق صور بصيغة PNG أو JPG أو WEBP أو GIF")
+        ext = ALLOWED_IMAGE_MIMES[mime]
+        norm_mime = "image/jpeg" if mime == "image/jpg" else mime
+        try:
+            raw = base64.b64decode(data_str, validate=True)
+        except Exception as e:
+            raise ValueError("تعذر فك ترميز الصورة المرفقة") from e
+        if not raw:
+            raise ValueError("الصورة المرفقة فارغة")
+        if len(raw) > MAX_ATTACHMENT_BYTES:
+            raise ValueError("حجم كل صورة يجب ألا يتجاوز 8 ميجابايت")
+        total += len(raw)
+        if total > MAX_TOTAL_ATTACHMENT_BYTES:
+            raise ValueError("الحجم الإجمالي للصور يجب ألا يتجاوز 18 ميجابايت")
+
+        raw_name = os.path.basename(str(item.get("name") or f"image_{idx}.{ext}"))
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name).strip("._") or f"image_{idx}.{ext}"
+        if "." not in safe_name:
+            safe_name = f"{safe_name}.{ext}"
+        out.append({"name": safe_name[:80], "mime": norm_mime, "ext": ext, "bytes": raw})
+    return out
+
+
 def send_gmail_message(sender_email, app_password, to_email, subject, body,
-                       smtp_host="smtp.gmail.com", smtp_port=465, smtp_factory=None):
-    """Send a single UTF-8 email over SSL/STARTTLS SMTP without storing credentials."""
+                       smtp_host="smtp.gmail.com", smtp_port=465, smtp_factory=None, attachments=None):
+    """Send a single UTF-8 email (with optional image attachments) over SSL/STARTTLS SMTP."""
     sender = is_valid_email(sender_email)
     recipient = is_valid_email(to_email)
     if not sender:
@@ -383,6 +451,9 @@ def send_gmail_message(sender_email, app_password, to_email, subject, body,
     msg["To"] = recipient
     msg["Subject"] = clean_header(subject) or "رسالة تواصل"
     msg.set_content(str(body or "").strip(), subtype="plain", charset="utf-8")
+    for att in attachments or []:
+        _, subtype = att["mime"].split("/", 1)
+        msg.add_attachment(att["bytes"], maintype="image", subtype=subtype, filename=att["name"])
 
     ctx = ssl.create_default_context()
     if smtp_factory is not None:
@@ -441,7 +512,7 @@ class OutreachRunner:
 
     def start(self, store, job_id, items, sender_email, app_password,
               delay_sec=15, max_count=25, skip_sent=True,
-              smtp_host="smtp.gmail.com", smtp_port=465, smtp_factory=None):
+              smtp_host="smtp.gmail.com", smtp_port=465, smtp_factory=None, attachments=None):
         sender = is_valid_email(sender_email)
         if not sender:
             raise ValueError("يرجى إدخال بريد Gmail المرسل بشكل صحيح")
@@ -450,6 +521,7 @@ class OutreachRunner:
             raise ValueError("يرجى إدخال كلمة مرور التطبيقات (App Password)")
         if not isinstance(items, list) or not items:
             raise ValueError("لم يتم تحديد أي مستلمين للإرسال")
+        atts = prepare_attachments(attachments)
 
         try:
             delay = max(0.0, min(float(delay_sec), 300.0))
@@ -467,7 +539,7 @@ class OutreachRunner:
             rec = is_valid_email(it.get("email"))
             subj = clean_header(it.get("subject"))
             body = str(it.get("body") or "").strip()
-            if not rec or not body:
+            if not rec or (not body and not atts):
                 continue
             prepared.append({
                 "index": it.get("index", 0),
@@ -477,7 +549,7 @@ class OutreachRunner:
                 "body": body,
             })
         if not prepared:
-            raise ValueError("لا توجد رسائل صالحة ببريد إلكتروني ونص غير فارغ")
+            raise ValueError("لا توجد رسائل صالحة ببريد إلكتروني ونص أو صورة مرفقة")
 
         with self.lock:
             if self.state["running"]:
@@ -497,14 +569,14 @@ class OutreachRunner:
             self.thread = threading.Thread(
                 target=self._run,
                 args=(store, job_id, prepared, sender, secret, delay, bool(skip_sent),
-                      smtp_host, smtp_port, smtp_factory),
+                      smtp_host, smtp_port, smtp_factory, atts),
                 daemon=True,
             )
             self.thread.start()
         return self.status()
 
     def _run(self, store, job_id, prepared, sender, secret, delay, skip_sent,
-             smtp_host, smtp_port, smtp_factory):
+             smtp_host, smtp_port, smtp_factory, atts):
         history = store.outreach_history() if skip_sent else {}
         seen_batch = set()
         try:
@@ -532,6 +604,7 @@ class OutreachRunner:
                     send_gmail_message(
                         sender, secret, rec, it["subject"], it["body"],
                         smtp_host=smtp_host, smtp_port=smtp_port, smtp_factory=smtp_factory,
+                        attachments=atts,
                     )
                     store.log_outreach("email", rec, job_id, it["title"], "sent")
                     with self.lock:
@@ -704,7 +777,11 @@ class WhatsAppRunner:
         with self.browser_lock:
             self._close_browser_locked()
 
-    def _send_via_cdp(self, page, digits, body):
+    def _send_via_cdp(self, page, digits, body, attachments=None):
+        if attachments:
+            self._send_media_via_cdp(page, digits, body, attachments)
+            return
+
         url = f"https://web.whatsapp.com/send?phone={digits}&text={urllib.parse.quote(body)}"
         page.navigate(url, timeout=45)
         outcome = page.wait_for("""(() => {
@@ -753,14 +830,116 @@ class WhatsAppRunner:
             raise RuntimeError("تعذر الضغط على زر الإرسال")
         time.sleep(2.5)
 
+    def _send_media_via_cdp(self, page, digits, body, attachments):
+        url = f"https://web.whatsapp.com/send?phone={digits}"
+        page.navigate(url, timeout=45)
+        outcome = page.wait_for("""(() => {
+            if (document.querySelector('footer div[contenteditable="true"], button[title="Attach"], button[aria-label="Attach"], button[aria-label="إرفاق"], span[data-icon="plus"], span[data-icon="plus-rounded"], span[data-icon="clip"]'))
+                return 'chat_ready';
+            const pop = document.querySelector('[data-testid="popup-contents"], [role="dialog"]');
+            if (pop) {
+                const txt = (pop.innerText || '').toLowerCase();
+                if (txt.includes('invalid') || txt.includes('not on whatsapp') || txt.includes('غير صالح') || txt.includes('غير مسجل'))
+                    return 'invalid';
+            }
+            if (document.querySelector('canvas[aria-label], div[data-ref] canvas, [data-testid="qrcode"]'))
+                return 'qr';
+            return '';
+        })()""", timeout=35, every=0.5)
+
+        if outcome == "qr":
+            raise WhatsAppAuthError("انتهت جلسة واتساب أو لم يتم مسح رمز QR بعد")
+        if outcome == "invalid":
+            try:
+                page.eval("""(() => {
+                    const ok = document.querySelector('[data-testid="popup-controls-ok"], [role="dialog"] button');
+                    if (ok) ok.click();
+                })()""")
+            except Exception:
+                pass
+            raise ValueError("الرقم غير مسجل على واتساب")
+        if outcome != "chat_ready":
+            raise RuntimeError("تعذر فتح محادثة واتساب لإرسال الصورة")
+
+        tmp = tempfile.mkdtemp(prefix="wa-media-")
+        try:
+            paths = []
+            for i, att in enumerate(attachments, 1):
+                fp = os.path.join(tmp, f"{i}_{att['name']}")
+                with open(fp, "wb") as f:
+                    f.write(att["bytes"])
+                paths.append(fp)
+
+            has_input = page.eval("Boolean(document.querySelector('input[type=\"file\"][accept*=\"image\"]'))")
+            if not has_input:
+                page.eval("""(() => {
+                    const attachBtn = document.querySelector(
+                        'button[title="Attach"], button[aria-label="Attach"], button[aria-label="إرفاق"], span[data-icon="plus"], span[data-icon="plus-rounded"], span[data-icon="clip"]'
+                    );
+                    const target = attachBtn ? (attachBtn.closest('button') || attachBtn) : null;
+                    if (target) target.click();
+                })()""")
+                page.wait_for("Boolean(document.querySelector('input[type=\"file\"][accept*=\"image\"], input[type=\"file\"]'))",
+                              timeout=6, every=0.25)
+
+            page.send("DOM.enable")
+            res = page.send("Runtime.evaluate", {
+                "expression": "document.querySelector('input[type=\"file\"][accept*=\"image\"]') || document.querySelector('input[type=\"file\"]')",
+                "returnByValue": False,
+            })
+            obj_id = (res.get("result") or {}).get("objectId")
+            if not obj_id:
+                raise RuntimeError("تعذر العثور على حقل رفع الصور في WhatsApp Web")
+            page.send("DOM.setFileInputFiles", {"files": paths, "objectId": obj_id})
+
+            ready = page.wait_for("""(() => {
+                const btn = document.querySelector(
+                    'div[role="button"][aria-label="Send"], button[aria-label="Send"], button[aria-label="إرسال"], div[role="button"][aria-label="إرسال"], span[data-icon="send"], span[data-icon="wds-ic-send-filled"]'
+                );
+                if (btn && !btn.closest('footer')) return true;
+                const all = document.querySelectorAll('span[data-icon="send"], span[data-icon="wds-ic-send-filled"]');
+                return all.length > 0;
+            })()""", timeout=20, every=0.4)
+            if not ready:
+                raise RuntimeError("لم تظهر معاينة الصورة في WhatsApp Web")
+
+            if body:
+                focused = page.eval("""(() => {
+                    const el = document.querySelector('[data-testid="media-caption-input-container"] div[contenteditable="true"]')
+                        || [...document.querySelectorAll('div[contenteditable="true"]')].find(x => !x.closest('footer'));
+                    if (!el) return false;
+                    el.focus();
+                    return true;
+                })()""")
+                if focused:
+                    page.send("Input.insertText", {"text": body})
+                    time.sleep(0.4)
+
+            sent = page.eval("""(() => {
+                const candidates = [...document.querySelectorAll(
+                    'div[role="button"][aria-label="Send"], button[aria-label="Send"], button[aria-label="إرسال"], div[role="button"][aria-label="إرسال"], span[data-icon="send"], span[data-icon="wds-ic-send-filled"]'
+                )];
+                const preferred = candidates.find(el => !el.closest('footer')) || candidates[0];
+                const target = preferred ? (preferred.closest('button, [role="button"]') || preferred) : null;
+                if (!target) return false;
+                target.click();
+                return true;
+            })()""")
+            if not sent:
+                raise RuntimeError("تعذر الضغط على زر إرسال الصورة")
+            time.sleep(3.5)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def stop(self):
         self.stop_event.set()
         with self.lock:
             return bool(self.state["running"])
 
-    def start(self, store, job_id, items, delay_sec=45, max_count=20, skip_sent=True, sender_fn=None):
+    def start(self, store, job_id, items, delay_sec=45, max_count=20, skip_sent=True, sender_fn=None, attachments=None):
         if not isinstance(items, list) or not items:
             raise ValueError("لم يتم تحديد أي عملاء لإرسال رسائل واتساب")
+        atts = prepare_attachments(attachments)
         try:
             delay = max(0.0, min(float(delay_sec), 600.0))
         except (TypeError, ValueError) as e:
@@ -776,7 +955,7 @@ class WhatsAppRunner:
                 continue
             digits = _wa_digits(it)
             body = str(it.get("body") or "").strip()
-            if not digits or not body:
+            if not digits or (not body and not atts):
                 continue
             wa_url = f"https://wa.me/{digits}"
             prepared.append({
@@ -787,7 +966,7 @@ class WhatsAppRunner:
                 "body": body,
             })
         if not prepared:
-            raise ValueError("لا توجد أرقام واتساب صالحة ونصوص رسائل جاهزة بين العملاء المحددين")
+            raise ValueError("لا توجد أرقام واتساب صالحة ونصوص أو صور جاهزة بين العملاء المحددين")
 
         with self.lock:
             if self.state["running"]:
@@ -806,13 +985,13 @@ class WhatsAppRunner:
             }
             self.thread = threading.Thread(
                 target=self._run,
-                args=(store, job_id, prepared, delay, bool(skip_sent), sender_fn),
+                args=(store, job_id, prepared, delay, bool(skip_sent), sender_fn, atts),
                 daemon=True,
             )
             self.thread.start()
         return self.status()
 
-    def _run(self, store, job_id, prepared, delay, skip_sent, sender_fn):
+    def _run(self, store, job_id, prepared, delay, skip_sent, sender_fn, atts):
         history = store.outreach_history() if skip_sent else {}
         seen_batch = set()
         page = None
@@ -841,9 +1020,9 @@ class WhatsAppRunner:
                 seen_batch.add(rec)
                 try:
                     if sender_fn is not None:
-                        sender_fn(it["digits"], it["body"])
+                        sender_fn(it["digits"], it["body"], atts) if atts else sender_fn(it["digits"], it["body"])
                     else:
-                        self._send_via_cdp(page, it["digits"], it["body"])
+                        self._send_via_cdp(page, it["digits"], it["body"], attachments=atts)
                     store.log_outreach("whatsapp", rec, job_id, it["title"], "sent")
                     with self.lock:
                         self.state["done"] += 1

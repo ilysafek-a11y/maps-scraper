@@ -1507,17 +1507,27 @@ class Outreach(Server):
                 self.auth = (user, secret)
 
             def send_message(self, msg):
-                sent_msgs.append((msg["From"], msg["To"], msg["Subject"], msg.get_content().strip()))
+                body_part = msg.get_body(preferencelist=("plain",)) or msg
+                sent_msgs.append((msg["From"], msg["To"], msg["Subject"],
+                                  body_part.get_content().strip(),
+                                  [a.get_filename() for a in msg.iter_attachments()]))
+
+        import base64
+        tiny_png = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").decode()
+        self.assertEqual(outreach.prepare_attachments([{"name": "flyer.png", "data_b64": tiny_png}])[0]["name"], "flyer.png")
+        with self.assertRaises(ValueError):
+            outreach.prepare_attachments([{"name": "bad.exe", "mime": "application/octet-stream", "data_b64": tiny_png}])
 
         runner = outreach.OutreachRunner()
         runner.start(self.store, jid, [
             {"index": 0, "email": "info@atlas.dz", "title": "Atlas Dental",
              "subject": "عرض\r\nمهم", "body": "رسالة أولى"}
-        ], "me@gmail.com", "abcd efgh ijkl mnop", delay_sec=0, smtp_factory=FakeSMTP)
+        ], "me@gmail.com", "abcd efgh ijkl mnop", delay_sec=0, smtp_factory=FakeSMTP,
+           attachments=[{"name": "flyer.png", "data_b64": tiny_png}])
         runner.wait(timeout=2)
         st = runner.status()
         self.assertEqual((st["running"], st["sent"], st["failed"], st["skipped"]), (False, 1, 0, 0))
-        self.assertEqual((sent_msgs[0][0], sent_msgs[0][1], sent_msgs[0][2]), ("me@gmail.com", "info@atlas.dz", "عرض مهم"))
+        self.assertEqual(sent_msgs[0], ("me@gmail.com", "info@atlas.dz", "عرض مهم", "رسالة أولى", ["flyer.png"]))
 
         # Second run with skip_sent=True skips duplicate
         runner.start(self.store, jid, [
@@ -1537,17 +1547,20 @@ class Outreach(Server):
         code, stop_body, _ = self.call("POST", "/api/v1/outreach/stop", {})
         self.assertEqual((code, json.loads(stop_body)), (200, {"stopped": False}))
 
-        # WhatsAppRunner sends to opened lead + new lead, then skips sent leads on repeat run
+        # WhatsAppRunner sends to opened lead + new lead (with attachments), then skips sent leads on repeat run
         wa_sent = []
         wa = outreach.WhatsAppRunner()
         wa.start(self.store, jid, [
             {"index": 0, "whatsapp_url": "https://wa.me/213540112233", "title": "Atlas Dental", "body": "مرحبا"},
             {"index": 1, "phone": "0661 22 33 44", "title": "Beauty Clinic", "body": "عرض جديد"},
-        ], delay_sec=0, skip_sent=True, sender_fn=lambda dg, txt: wa_sent.append((dg, txt)))
+        ], delay_sec=0, skip_sent=True,
+           sender_fn=lambda dg, txt, atts: wa_sent.append((dg, txt, [a["name"] for a in atts])),
+           attachments=[{"name": "offer.png", "data_b64": tiny_png}])
         wa.wait(timeout=2)
         wst = wa.status()
         self.assertEqual((wst["running"], wst["sent"], wst["skipped"], wst["failed"]), (False, 2, 0, 0))
-        self.assertEqual(wa_sent, [("213540112233", "مرحبا"), ("213661223344", "عرض جديد")])
+        self.assertEqual(wa_sent, [("213540112233", "مرحبا", ["offer.png"]),
+                                     ("213661223344", "عرض جديد", ["offer.png"])])
 
         wa.start(self.store, jid, [
             {"index": 0, "whatsapp_url": "https://wa.me/213540112233", "title": "Atlas Dental", "body": "مرحبا"},
@@ -1563,11 +1576,11 @@ class Outreach(Server):
         code, wstop, _ = self.call("POST", "/api/v1/outreach/whatsapp/stop", {})
         self.assertEqual((code, json.loads(wstop)), (200, {"stopped": False}))
 
-        # UI assertions for Outreach & WhatsApp auto-sender section
+        # UI assertions for Outreach & WhatsApp auto-sender + image attachment controls
         ui = self.call("GET", "/")[1].decode()
         for el in ('id="outreach-card"', 'id="or-provider"', 'id="or-gen"', 'id="or-send"',
-                   'id="or-wa-conn"', 'id="or-wa-send"', 'id="or-sel-wa"', "تواصل AI",
-                   "l.whatsapp_url || l.email"):
+                   'id="or-wa-conn"', 'id="or-wa-send"', 'id="or-sel-wa"', 'id="or-images"',
+                   'id="or-img-list"', "تواصل AI", "l.whatsapp_url || l.email"):
             self.assertIn(el, ui)
 
     def test_data(self):

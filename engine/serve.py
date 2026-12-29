@@ -85,6 +85,7 @@ SECTORS_JS = json.dumps(SECTORS).replace("</", "<\\/")
 _cities, _cities_lock = None, threading.Lock()
 ENV_KEYS = ("SCRAPER_PORT", "SCRAPER_API_KEY", "SCRAPER_HEADLESS")
 MAX_BODY = 1 << 20
+MAX_MEDIA_BODY = 20 << 20
 LOCAL = r"(localhost|127\.0\.0\.1|\[::1\])"
 HOST_OK = re.compile(rf"^{LOCAL}(:\d{{1,5}})?$", re.I)
 ORIGIN_OK = re.compile(rf"^https?://{LOCAL}(:\d{{1,5}})?$", re.I)
@@ -999,6 +1000,25 @@ progress::-webkit-progress-value {{ background: linear-gradient(90deg, var(--go)
 .gmail-box h3 {{ margin: 0 0 10px; font-size: 1rem; }}
 .outreach-actions {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }}
 .ltr-input {{ direction: ltr; text-align: left; }}
+.img-strip {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }}
+.img-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 10px;
+  background: var(--sheet-2);
+  border: 1px solid var(--rule-strong);
+  font-size: .8rem;
+}}
+.img-thumb {{ width: 34px; height: 34px; object-fit: cover; border-radius: 6px; }}
+.img-rm {{
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: .78rem;
+  color: var(--bad);
+}}
 
 @media (max-width: 640px) {{
   main {{ padding: 14px 12px 56px; gap: 14px; }}
@@ -1181,6 +1201,11 @@ progress::-webkit-progress-value {{ background: linear-gradient(90deg, var(--go)
     <div class="outreach-field outreach-wide">
       <label for="or-offer">وصف خدمتك أو رسالتك الأساسية</label>
       <textarea id="or-offer" placeholder="مثال: نساعد الأنشطة التجارية على إنشاء موقع احترافي وإطلاق إعلانات ممولة لجلب عملاء جدد يومياً."></textarea>
+    </div>
+    <div class="outreach-field outreach-wide">
+      <label for="or-images">إرفاق صور / بروشور مع الرسالة (اختياري — حتى 5 صور، تُرسل تلقائياً في Gmail وواتساب التلقائي)</label>
+      <input id="or-images" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple>
+      <div class="img-strip" id="or-img-list"></div>
     </div>
   </div>
   <div class="outreach-actions">
@@ -1464,8 +1489,42 @@ $('f').addEventListener('submit', async ev => {{
   finally {{ go.disabled = false; gl.textContent = 'بدء الاستخراج'; load(); }}
 }});
 load(); setInterval(load, 3000);
-let orJob = null, orLeads = [], orFilter = 'all', orPoll = 0, waPoll = 0;
+let orJob = null, orLeads = [], orFilter = 'all', orPoll = 0, waPoll = 0, orAttachments = [];
 const OR_DEFAULTS = {{template: '', gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', ollama: 'llama3.2'}};
+function renderAttachments() {{
+  const box = $('or-img-list');
+  box.replaceChildren();
+  orAttachments.forEach((att, idx) => {{
+    const pill = document.createElement('div'); pill.className = 'img-pill';
+    const img = document.createElement('img'); img.className = 'img-thumb'; img.src = att.data_b64; img.alt = att.name;
+    const nm = document.createElement('span'); nm.textContent = att.name + ' (' + Math.max(1, Math.round(att.size / 1024)) + ' KB)';
+    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'img-rm'; rm.textContent = '×';
+    rm.setAttribute('aria-label', 'إزالة ' + att.name);
+    rm.addEventListener('click', () => {{ orAttachments.splice(idx, 1); renderAttachments(); }});
+    pill.append(img, nm, rm); box.appendChild(pill);
+  }});
+}}
+$('or-images').addEventListener('change', () => {{
+  const files = [...($('or-images').files || [])];
+  $('or-images').value = '';
+  for (const f of files) {{
+    if (orAttachments.length >= 5) {{ sayOr('or-gen-msg', 'الحد الأقصى 5 صور مرفقة فقط.', 'bad'); break; }}
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(f.type)) {{
+      sayOr('or-gen-msg', 'الصيغ المدعومة فقط: PNG, JPG, WEBP, GIF.', 'bad'); continue;
+    }}
+    if (f.size > 8 * 1024 * 1024) {{
+      sayOr('or-gen-msg', 'حجم الصورة "' + f.name + '" أكبر من 8 ميجابايت.', 'bad'); continue;
+    }}
+    const reader = new FileReader();
+    reader.onload = () => {{
+      if (orAttachments.length < 5 && typeof reader.result === 'string') {{
+        orAttachments.push({{name: f.name, mime: f.type, size: f.size, data_b64: reader.result}});
+        renderAttachments();
+      }}
+    }};
+    reader.readAsDataURL(f);
+  }}
+}});
 function sayOr(id, text, kind) {{ const el = $(id); el.textContent = text; el.className = kind || ''; }}
 function updateSelCounts() {{
   $('or-sel-wa').textContent = orLeads.filter(l => l.selected && l.whatsapp_url).length;
@@ -1634,15 +1693,17 @@ async function pollOutreachStatus() {{
 }}
 $('or-send').addEventListener('click', async () => {{
   if (!orJob) return;
-  const items = orLeads.filter(l => l.selected && l.email && (l.body || '').trim()).map(l => ({{
+  const items = orLeads.filter(l => l.selected && l.email && ((l.body || '').trim() || orAttachments.length)).map(l => ({{
     index: l.index, email: l.email, title: l.title, subject: l.subject, body: l.body
   }}));
-  if (!items.length) return sayOr('or-send-msg', 'اختر عميلاً واحداً على الأقل لديه بريد إلكتروني ورسالة جاهزة.', 'bad');
+  if (!items.length) return sayOr('or-send-msg', 'اختر عميلاً واحداً على الأقل لديه بريد إلكتروني ورسالة أو صورة جاهزة.', 'bad');
   try {{
     const r = await api('POST', '/api/v1/outreach/send', {{
       job_id: orJob.ID, sender_email: $('or-gmail').value.trim(), app_password: $('or-pass').value,
       delay_sec: +$('or-delay').value || 15, max_count: +$('or-limit').value || 25,
-      skip_sent: $('or-skip-sent').checked, items
+      skip_sent: $('or-skip-sent').checked,
+      attachments: orAttachments.map(a => ({{name: a.name, mime: a.mime, data_b64: a.data_b64}})),
+      items
     }});
     const d = await r.json();
     if (!r.ok) return sayOr('or-send-msg', d.message || 'تعذر بدء الإرسال.', 'bad');
@@ -1705,14 +1766,16 @@ $('or-wa-close').addEventListener('click', () => {{
 }});
 $('or-wa-send').addEventListener('click', async () => {{
   if (!orJob) return;
-  const items = orLeads.filter(l => l.selected && l.whatsapp_url && (l.body || '').trim()).map(l => ({{
+  const items = orLeads.filter(l => l.selected && l.whatsapp_url && ((l.body || '').trim() || orAttachments.length)).map(l => ({{
     index: l.index, whatsapp_url: l.whatsapp_url, phone: l.phone, title: l.title, body: l.body
   }}));
-  if (!items.length) return sayOr('or-wa-msg', 'حدّد عميلاً واحداً على الأقل لديه واتساب ورسالة جاهزة من عمود (تحديد).', 'bad');
+  if (!items.length) return sayOr('or-wa-msg', 'حدّد عميلاً واحداً على الأقل لديه واتساب ورسالة أو صورة جاهزة من عمود (تحديد).', 'bad');
   try {{
     const r = await api('POST', '/api/v1/outreach/whatsapp/send', {{
       job_id: orJob.ID, delay_sec: Math.max(25, +$('or-wa-delay').value || 45),
-      max_count: +$('or-wa-limit').value || 20, skip_sent: $('or-wa-skip').checked, items
+      max_count: +$('or-wa-limit').value || 20, skip_sent: $('or-wa-skip').checked,
+      attachments: orAttachments.map(a => ({{name: a.name, mime: a.mime, data_b64: a.data_b64}})),
+      items
     }});
     const d = await r.json();
     if (!r.ok) return sayOr('or-wa-msg', d.message || 'تعذر بدء الإرسال عبر واتساب.', 'bad');
@@ -1802,7 +1865,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def body(self):
+    def body(self, max_bytes=MAX_BODY):
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             self.close_connection = True
             self.fail(411, "send a Content-Length")
@@ -1811,9 +1874,10 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = -1
-        if not 0 <= n <= MAX_BODY:
+        if not 0 <= n <= max_bytes:
             self.close_connection = True
-            self.fail(413 if n > MAX_BODY else 400, "the body must be 1 MB or less")
+            mb = max(1, max_bytes >> 20)
+            self.fail(413 if n > max_bytes else 400, f"the body must be {mb} MB or less")
             return _REPLIED
         try:
             return json.loads(self.rfile.read(n) or b"null")
@@ -1935,7 +1999,8 @@ class Handler(BaseHTTPRequestHandler):
         if path not in ("/api/v1/jobs", "/api/v1/outreach/generate", "/api/v1/outreach/send",
                         "/api/v1/outreach/mark", "/api/v1/outreach/whatsapp/send"):
             return self.fail(404, "not found")
-        body = self.body()
+        limit = MAX_MEDIA_BODY if path in ("/api/v1/outreach/send", "/api/v1/outreach/whatsapp/send") else MAX_BODY
+        body = self.body(max_bytes=limit)
         if body is _REPLIED:
             return
         if path == "/api/v1/outreach/whatsapp/send":
@@ -1949,6 +2014,7 @@ class Handler(BaseHTTPRequestHandler):
                     delay_sec=body.get("delay_sec", 45),
                     max_count=body.get("max_count", 20),
                     skip_sent=body.get("skip_sent", True),
+                    attachments=body.get("attachments"),
                 )
             except ValueError as e:
                 return self.fail(422, str(e))
@@ -2002,6 +2068,7 @@ class Handler(BaseHTTPRequestHandler):
                     delay_sec=body.get("delay_sec", 15),
                     max_count=body.get("max_count", 25),
                     skip_sent=body.get("skip_sent", True),
+                    attachments=body.get("attachments"),
                 )
             except ValueError as e:
                 return self.fail(422, str(e))

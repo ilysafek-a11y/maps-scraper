@@ -15,12 +15,13 @@ if not exist "%KIT%\scripts\engine.py" (
 cd /d "%KIT%"
 
 set "PY="
-where python >nul 2>nul && set "PY=python"
+python -c "import sys; sys.exit(0 if sys.version_info >= (3,9) else 1)" >nul 2>nul && set "PY=python"
 if "%PY%"=="" (
-    where py >nul 2>nul && set "PY=py"
+    py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,9) else 1)" >nul 2>nul && set "PY=py -3"
 )
 if "%PY%"=="" (
-    echo [Error] Python 3.9+ was not found in PATH.
+    echo [خطأ] لم يتم العثور على Python 3.9+ على هذا الجهاز.
+    echo يرجى تثبيت Python من https://www.python.org/downloads/ مع تفعيل خيار Add Python to PATH.
     pause
     exit /b 1
 )
